@@ -23,16 +23,28 @@ You need Visual Studio 2022 or later with the "Desktop development with C++" wor
 .\build.bat
 ```
 
-The exe is written to `build\LiquidGlass.exe`. There is no other dependency.
+Everything is written to `build\`: the demo `LiquidGlass.exe`, the library (`liquidglass.dll`, `liquidglass.lib`,
+`liquidglass_static.lib`) and the `minimal.exe` example. CMake builds the same targets. The C# example
+builds with `dotnet build` in `examples/csharp_winforms` once `liquidglass.dll` exists.
 
 ## Project layout
 
 | File | What is in it |
 |---|---|
-| `main.cpp` | Window, Direct3D 11 / Direct2D setup, layout, input, springs, desktop capture, GPU switch |
-| `shaders.hlsl` | All shaders: scene, blur, glass, desktop change detection |
-| `app.rc` | Embeds `shaders.hlsl` into the exe |
-| `build.bat` | Finds Visual Studio with `vswhere` and builds a release exe |
+| `lib/include/liquidglass.h` | The C++ API (`lg::Renderer`, `lg::Shape`, `lg::Material`) |
+| `lib/include/liquidglass_c.h` | The C API exported from `liquidglass.dll`, including the window host |
+| `lib/src/liquidglass.cpp` | Blur chain, shape grouping, the glass draw |
+| `lib/src/liquidglass_c.cpp` | C wrappers and the window host (`lg_host_*`) |
+| `lib/src/liquidglass_shaders.hlsl` | All glass and blur shaders, embedded into the library as a raw string |
+| `demo/main.cpp` | The demo app: window, Direct2D UI, layout, input, springs, desktop capture, GPU switch |
+| `demo/demo_shaders.hlsl` | The demo's own shaders: page/wallpaper scene and desktop change detection |
+| `examples/` | The smallest C++ program, and a C# WinForms program using the DLL |
+| `build.bat`, `CMakeLists.txt` | Two ways to build the same things |
+
+Changes to how the glass looks belong in the library, so every program gets them. A change to the
+library's public headers is an API change: keep `lg::Shape` / `lg_shape` and `lg::Material` /
+`lg_material` in the same order (the C API relies on it, and `static_assert`s check it), and say so in
+the pull request.
 
 ## Testing your change
 
@@ -49,8 +61,12 @@ Useful options: `--appearance 0/1/2`, `--tab 0-4`, `--lens <position>` (holds th
 position, 0 = first item), `--slens <slider>`, `--blob x,y`, `--scale`, `--gpu low`. Use `--bg 1` (generated
 background) so your pictures do not depend on your wallpaper.
 
-**Tuning shaders without rebuilding.** `--shader shaders.hlsl` loads the shaders from the file instead of
-the copy embedded in the exe.
+**Tuning shaders without rebuilding.** `--shader lib\src\liquidglass_shaders.hlsl` loads the glass shaders
+from the file instead of the copy built into the library (`--demo-shader demo\demo_shaders.hlsl` does the
+same for the demo's own shaders).
+
+**The glass must not change by accident.** If your change is not meant to alter the picture (a refactor,
+a new API), render the same states before and after with `--shot` and check that the images are identical.
 
 **Performance.** `--bench result.txt` renders 120 frames (or `--frames N`) and writes GPU and CPU time per
 frame. Please include the numbers before and after for changes that touch rendering:

@@ -1,8 +1,9 @@
 # Liquid Glass for Windows
 
 A native Windows recreation of the Liquid Glass material from iOS 26 / macOS 26, written in C++17 with
-Win32, Direct3D 11 and Direct2D/DirectWrite. One self-contained exe, no dependencies: the HLSL shaders
-are embedded and compiled at start-up.
+Win32, Direct3D 11 and Direct2D/DirectWrite. It comes as a **demo app** and as a **library** you can use
+in your own programs: a C++ API for Direct3D 11 renderers, and a DLL with a C API for C#, Rust, Python
+and anything else that can call C (see [Use it in your own program](#use-it-in-your-own-program)).
 
 [ภาษาไทย](README.th.md)
 
@@ -20,7 +21,7 @@ Two modes share one renderer:
 
 ## Download and run
 
-Grab `LiquidGlass.exe` from the [Releases](../../releases) page and run it. Desktop mode needs Windows 10
+Grab `LiquidGlass.exe` from the [Releases](../../releases) page and run it. The same page has`nliquidglass.dll` and an SDK zip (headers, import and static libraries, C# bindings) for using the library. Desktop mode needs Windows 10
 version 2004 or later; window mode runs on any Direct3D 11 GPU.
 
 ```powershell
@@ -36,8 +37,81 @@ Needs Visual Studio 2022 or later with the "Desktop development with C++" worklo
 .\build.bat
 ```
 
-The result is `build\LiquidGlass.exe`. `build.bat` finds Visual Studio with `vswhere`, so it works from any
-terminal.
+`build.bat` finds Visual Studio with `vswhere`, so it works from any terminal. It writes to `build\`:
+
+| File | What it is |
+|---|---|
+| `LiquidGlass.exe` | The demo app |
+| `liquidglass.dll` + `liquidglass.lib` | The library as a DLL with the C API, and its import library |
+| `liquidglass_static.lib` | The library as a static library (define `LG_STATIC`) |
+| `minimal.exe` | The smallest C++ example |
+
+CMake works too (`cmake -S . -B out` then `cmake --build out --config Release`), and is the easiest way to
+use the library from your own CMake project:
+
+```cmake
+add_subdirectory(liquid-glass-windows)   # or FetchContent
+target_link_libraries(your_app PRIVATE liquidglass::liquidglass)
+```
+
+## Use it in your own program
+
+The library draws glass over a picture you give it. It does not need the demo; the demo is just one
+program that uses it.
+
+| You have... | Use | Start from |
+|---|---|---|
+| A Direct3D 11 renderer in C++ | `lib/include/liquidglass.h` (`lg::Renderer`) | [examples/cpp_minimal](examples/cpp_minimal/main.cpp) |
+| C#, Rust, Python, Go... and a window | `liquidglass.dll`, `lg_host_*` in `lib/include/liquidglass_c.h` | [examples/csharp_winforms](examples/csharp_winforms) |
+| Another language and your own Direct3D 11 device | `liquidglass.dll`, `lg_renderer_*` | `liquidglass_c.h` |
+
+### C++ (Direct3D 11)
+
+```cpp
+#include "liquidglass.h"
+
+lg::Renderer glass;
+glass.Initialize(device);                                    // once
+
+// every frame, after your scene is in the back buffer:
+glass.PrepareBackdrop(context, sceneSrv, width, height, /*frost*/ 0.4f, /*dpi scale*/ 1.0f);
+
+lg::Shape bar;                                               // one piece of glass, in pixels
+bar.x = 450; bar.y = 500; bar.halfWidth = 260; bar.halfHeight = 32; bar.radius = 32;
+bar.frost = 0.45f; bar.merge = 40;                           // flows into shapes closer than 40 px
+
+lg::DrawParams p;
+p.target = backBufferSrgbRtv; p.width = width; p.height = height;
+glass.Draw(context, p, &bar, 1, lg::Material{});
+```
+
+- `sceneSrv` should be an `_SRGB` view of your scene (so it reads as linear colour) and the target an
+  `_SRGB` render target view. The library blends the glass over whatever is in the target.
+- `Shape` sets the geometry and the look of each piece (frost, tint, refraction, magnification,
+  rim width, light or dark glass); `Material` holds what all pieces share. Every field has a default and is
+  documented in the header.
+- Pieces whose gap is smaller than `merge` are grouped and drawn as one liquid shape (up to 8 per group).
+- `DrawParams::overlay` composites your text and icons on the glass. `Layer::Lens` draws a clear lens over
+  glass you already drew, the way the tab bar's selection lifts off in iOS.
+- The renderer sets the pipeline state it needs and unbinds its resources when it returns; it does not
+  restore your state.
+
+### C# and other languages
+
+Put `liquidglass.dll` next to your exe and copy
+[examples/csharp_winforms/LiquidGlass.cs](examples/csharp_winforms/LiquidGlass.cs) into your project. The
+host creates its own Direct3D device and draws into your window, so no graphics code is needed:
+
+```csharp
+var host = new LiquidGlass.Host(form.Handle);                 // discrete GPU by default
+host.SetBackdrop(pixels, width, height, stride);             // any 32-bit BGRA image
+var bar = LiquidGlass.Shape.Capsule(450, 500, 520, 64);
+bar.Frost = 0.42f;
+host.Render(new[] { bar }, null, LiquidGlass.Material.Default);   // call once per frame
+```
+
+Run the example with `dotnet run -c Release` in `examples/csharp_winforms` after `build.bat`. Other
+languages call the same C functions; `liquidglass_c.h` documents them.
 
 ## Controls
 
@@ -106,7 +180,7 @@ App Store app.
 | Selected item | A darker 76 pt platter; icon and label in system blue |
 | Press | The whole bar swells (7 pt each side, 3 pt top and bottom); the platter becomes a clear lens of about 100 x 69 pt |
 | Drag | The lens follows the pointer; only the part of an icon under the lens turns blue |
-| Lens | A soft pebble, taller than the bar, magnified in the middle; its rim pulls the surroundings in, so the bar's end shows again inside it; rainbow on the rim only |
+| Lens | A soft pebble, taller than the bar. The icon and label inside are magnified without bending; only a thin band at the rim pulls the surroundings in, with a rainbow fringe |
 | Pushed past an end | The lens hangs about 10 pt past the end of the bar, then squashes (about 92 x 78 pt) |
 | Release | The lens shrinks back to the platter in about 0.25 s, with no bounce |
 
@@ -138,7 +212,7 @@ GPU time per frame from timestamp queries, average of 600 frames (`--bench`):
 | `--tab 0-4` | Starting preset |
 | `--wall <image>` | Background image (window mode); the default is your desktop wallpaper |
 | `--bg 1` | Animated generated background instead of the wallpaper |
-| `--shader <file.hlsl>` | Load the shaders from a file instead of the embedded copy, for tuning without rebuilding |
+| `--shader <file.hlsl>` | Load the glass shaders from a file (`lib/src/liquidglass_shaders.hlsl`) instead of the copy built into the library, for tuning without rebuilding. `--demo-shader` does the same for the demo's own shaders |
 | `--shot <file.png>` | Render without showing a window and save a picture. Combine with `--size WxH`, `--scale`, `--scroll`, `--lens <position>`, `--slens`, `--blob x,y`, `--panel 0/1`. With `--desktop` it composites over the real desktop |
 | `--plain` | Only the tab bar over the background at 1:1, for comparing against a reference image, e.g. `--plain --wall frame.png --size 1206x900 --scale 3` |
 | `--bench <file.txt>` | Measure GPU and CPU time per frame and write the result to a file |

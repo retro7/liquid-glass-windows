@@ -9,3 +9,7 @@ build/
 *.err.txt
 *.d3d.txt
 liquidglass_error.txt
+
+# .NET example output
+examples/**/bin/
+examples/**/obj/

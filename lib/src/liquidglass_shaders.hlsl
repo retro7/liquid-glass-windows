@@ -1,23 +1,26 @@
-// Liquid Glass demo - Direct3D 11 shaders (vs_5_0 / ps_5_0)
-// All positions are in physical pixels, all colour math is linear.
+R"LGHLSL(
+// Liquid Glass for Windows - library shaders (vs_5_0 / ps_5_0)
+// https://github.com/retro7/liquid-glass-windows - MIT License
+//
+// This file is embedded into the library as a C++ raw string; the first and last lines are the
+// string delimiters. Renderer::Initialize(device, source) accepts the file as it is, so it can
+// also be loaded at run time for tuning. All positions are in pixels, all colour math is linear.
 
 cbuffer Frame : register(b0)
 {
     float4 fView;      // w, h, 1/w, 1/h
-    float4 fTime;      // seconds, dpiScale, bgMode (0 = wallpaper, 1 = aurora), _
-    float4 fWall;      // wallpaper uv = p * xy + zw
-    float4 fContent;   // content rect x, y, w, h
+    float4 fScale;     // dpi scale, _, _, _
     float4 fPointer;   // pointer x, y, light direction x, y
     float4 fOptics;    // rim displacement strength, falloff exponent, _, dispersion
     float4 fMaterial;  // tint amount, saturation, specular, shadow
     float4 fAccent;    // accent rgb (linear), accent amount
-    float4 fExtra;     // accent ink rgb (linear) used for icons under a lens, _
+    float4 fInk;       // ink rgb (linear) for the overlay mask under a lens, _
 };
 
-Texture2D tex0 : register(t0);
-Texture2D tex1 : register(t1);
-Texture2D tex2 : register(t2);
-Texture2D tex3 : register(t3);
+Texture2D tex0 : register(t0); // backdrop
+Texture2D tex1 : register(t1); // frosted backdrop
+Texture2D tex2 : register(t2); // overlay (base layer) or ink mask (lens layer)
+Texture2D tex3 : register(t3); // lightly blurred backdrop
 SamplerState sLin : register(s0);
 
 struct VSOut
@@ -46,53 +49,11 @@ float3 ToLinear(float3 c)
     return lerp(c / 12.92, pow((c + 0.055) / 1.055, 2.4), step(0.04045, c));
 }
 
-// ---------------------------------------------------------------- scene
+// ---------------------------------------------------------------- dual-Kawase blur, blit
 
-float3 Aurora(float2 p)
+cbuffer PassCB : register(b1)
 {
-    float2 uv = (p - 0.5 * fView.xy) / fView.y;
-    float t = fTime.x * 0.22;
-    uv += 0.14 * float2(sin(uv.y * 3.1 + t * 1.3), cos(uv.x * 2.7 - t * 1.1));
-    uv += 0.07 * float2(sin(uv.y * 6.3 - t * 0.9), cos(uv.x * 5.9 + t * 1.4));
-    static const float3 pal[5] =
-    {
-        float3(1.00, 0.22, 0.40), float3(1.00, 0.60, 0.08), float3(0.10, 0.48, 1.00),
-        float3(0.52, 0.22, 1.00), float3(0.04, 0.82, 0.72)
-    };
-    float3 col = 0;
-    float wsum = 0;
-    for (int i = 0; i < 5; i++)
-    {
-        float a = i * 1.2566;
-        float2 c = float2(1.25, 0.75) * 0.55 * float2(cos(a + t * (0.50 + 0.13 * i)), sin(a * 1.3 - t * (0.40 + 0.10 * i)));
-        float d = dot(uv - c, uv - c);
-        float w = 1.0 / (0.04 + d * (1.0 + 6.0 * d));
-        col += pal[i] * w;
-        wsum += w;
-    }
-    col /= wsum;
-    return col * col * 1.15;
-}
-
-float4 PS_Scene(VSOut i) : SV_Target
-{
-    float2 p = i.pos.xy;
-    float3 col = tex0.Sample(sLin, p * fWall.xy + fWall.zw).rgb;
-    if (fTime.z > 0.5)
-        col = Aurora(p);
-
-    float2 cuv = (p - fContent.xy) / fContent.zw;
-    float4 c = tex1.SampleLevel(sLin, cuv, 0);
-    if (cuv.x >= 0 && cuv.x <= 1 && cuv.y >= 0 && cuv.y <= 1)
-        col = ToLinear(c.rgb + ToSrgb(col) * (1 - c.a)); // composite like Direct2D does (gamma space)
-    return float4(col, 1);
-}
-
-// ---------------------------------------------------------------- dual-Kawase blur
-
-cbuffer BlurCB : register(b1)
-{
-    float4 bParams; // halfpixel.xy, offset, _
+    float4 bParams; // blur: halfpixel.xy, offset, _      blit: uv scale.xy, uv offset.zw
 };
 
 float4 PS_Down(VSOut i) : SV_Target
@@ -120,18 +81,10 @@ float4 PS_Up(VSOut i) : SV_Target
     return float4(s / 12.0, 1);
 }
 
-// ---------------------------------------------------------------- desktop change detection
-
-// Drawn over the glass rectangles inside an occlusion query: a pixel survives only if the
-// newest desktop image differs from the one the glass is currently showing.
-float4 PS_Diff(float4 sp : SV_Position) : SV_Target
+// Draws an image to fill the target (used by the C API's window host).
+float4 PS_Blit(VSOut i) : SV_Target
 {
-    int3 p = int3(sp.xy, 0);
-    float3 a = tex0.Load(p).rgb;
-    float3 b = tex1.Load(p).rgb;
-    if (all(a == b))
-        discard;
-    return 0;
+    return float4(tex0.SampleLevel(sLin, i.uv * bParams.xy + bParams.zw, 0).rgb, 1);
 }
 
 // ---------------------------------------------------------------- glass
@@ -142,7 +95,7 @@ struct Shape
 {
     float4 box; // centre.xy, half-size.xy
     float4 a;   // corner radius, corner exponent, merge k, frost mix
-    float4 b;   // tint mul, thickness mul, lens magnification, press
+    float4 b;   // tint mul, refraction mul, magnification, press
     float4 c;   // bezel width px, polarity (+1 dark glass .. -1 light glass), rim strength, extra dispersion
 };
 
@@ -234,7 +187,7 @@ float Hash(float2 p)
 float4 PS_Glass(float4 sp : SV_Position) : SV_Target
 {
     float2 p = sp.xy;
-    float dpi = fTime.y;
+    float dpi = fScale.x;
 
     float2 g, lo;
     float4 m;  // frost, tint mul, refraction mul, press
@@ -259,7 +212,7 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
         // rim and fades to nothing one bezel-width in, so with a strength near 2 the rim band
         // shows a mirror image of what lies just inside it. That flipped band is the signature
         // of the real material (seen along the edges of an iOS 26 tab bar). A negative strength
-        // pushes outward instead: the rim then pulls the surroundings in, as the lifted lens does.
+        // pushes outward instead: the rim then pulls the surroundings in, as a lifted lens does.
         float t = max(-d, 0);
         float w = max(mc.x, 1.0);
         float u = 1.0 - saturate(t / w);
@@ -270,21 +223,21 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
         {
             // Lens layer: nothing is blurred, but the colours are spread over a short spectrum
             // (eight samples from the red end to the blue end) so the fringe along the rim is
-            // a soft rainbow instead of three hard copies. The same samples read the icon
-            // mask, and whatever the lens covers takes the accent colour.
+            // a soft rainbow instead of three hard copies. The same samples read the overlay
+            // mask, and whatever the lens covers takes the ink colour.
             float3 acc = 0, wsum = 0, ink = 0;
             for (int i = 0; i < 8; i++)
             {
                 float s = (i + 0.5) / 8.0;
                 float3 wgt = float3(saturate(1.0 - 2.0 * s), 1.0 - abs(2.0 * s - 1.0), saturate(2.0 * s - 1.0));
                 // the whole offset (magnification and rim together) is dispersed, weighted towards
-                // the rim, so the fringe sits on the edge and the icon in the middle stays clean
+                // the rim, so the fringe sits on the edge and the middle stays clean
                 float2 uv = (p + (lo + inward * mag) * (1.0 + dsp * u * u * (2.0 * s - 1.0))) * fView.zw;
                 acc += tex0.SampleLevel(sLin, uv, 0).rgb * wgt;
                 ink += tex2.SampleLevel(sLin, uv, 0).a * wgt;
                 wsum += wgt;
             }
-            col = lerp(acc / wsum, fExtra.rgb, ink / wsum);
+            col = lerp(acc / wsum, fInk.rgb, ink / wsum);
         }
         else
         {
@@ -346,7 +299,7 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
         float2 dp = (p - fPointer.xy) / (110.0 * dpi);
         col += m.w * 0.07 * exp(-dot(dp, dp)); // a faint glow under the pointer, nothing elsewhere
 
-        // ---- UI layer (text / icons) sits on top of the base glass ----
+        // ---- overlay (text / icons) sits on top of the base glass ----
         // Composited in display space like Direct2D would, and dithered there too: one
         // 8-bit step of noise in linear light would show as grain on dark glass.
         float3 disp8 = ToSrgb(col);
@@ -364,3 +317,4 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
         outc = ToSrgb(col) * cov; // the desktop compositor blends premultiplied sRGB values
     return float4(outc, a) * cInfo.y;
 }
+)LGHLSL"

@@ -5,11 +5,12 @@
 //   desktop mode : (--desktop) a click-through, always-on-top transparent window; the glass
 //                  refracts the real desktop, captured with the Desktop Duplication API
 //
-// Frame pipeline (linear colour, sRGB render targets):
+// The glass itself comes from the Liquid Glass library (lib/), used here exactly as any other
+// program would use it. Frame pipeline (linear colour, sRGB render targets):
 //   1. scene      : page + wallpaper, or a copy of the captured desktop   -> sceneRT (full res)
-//   2. blur       : dual-Kawase down/up chain                             -> blurRT  (half res)
-//   3. base glass : SDF clusters, edge refraction, UI layer on top        -> back buffer
-//   4. lens glass : (only while a control is held) refracts step 3        -> back buffer
+//   2. blur       : lg::Renderer::PrepareBackdrop                         -> the library's blur chain
+//   3. base glass : lg::Renderer::Draw, UI layer composited on top        -> back buffer
+//   4. lens glass : (only while a control is held) a Lens layer over 3    -> back buffer
 //
 // The UI text layer is only re-rasterised by Direct2D when it changes, and nothing is
 // presented while nothing is animating (and, in desktop mode, the desktop is unchanged).
@@ -36,6 +37,8 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+
+#include "liquidglass.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -123,16 +126,14 @@ struct Shape
     float dispAdd;  // extra dispersion on top of the slider
 };
 
+// Constant buffers of the demo's own shaders (the glass has its own, inside the library).
 struct FrameCB
 {
-    float view[4], time[4], wall[4], content[4], pointer[4], optics[4], material[4], accent[4], extra[4];
+    float view[4], time[4], wall[4], content[4];
 };
-struct ShapeGPU { float box[4], a[4], b[4], c[4]; };
-struct ClusterCB
+struct RectCB
 {
     float bounds[4];
-    float info[4];
-    ShapeGPU shapes[8];
 };
 
 struct Params { float refr, bezel, frost, disp, tint, accent; };
@@ -224,7 +225,7 @@ struct App
     HWND hwnd = nullptr;
     float scale = 1;
     int vw = 0, vh = 0;
-    std::wstring adapterName, shaderPath, wallPath;
+    std::wstring adapterName, shaderPath, libShaderPath, wallPath;
     bool highPerf = true; // window mode: discrete GPU by default, switchable while running
     bool debugLayer = false;
     int gpuCount = 1;
@@ -268,8 +269,8 @@ struct App
     int echoFrames = 0;
     int desktopFrames = 0, renderedFrames = 0;
 
-    static const int kLevels = 3;
-    RT scene, sceneAlt, comp, ui, uiSel, content, down[kLevels + 1], up[kLevels + 1];
+    RT scene, sceneAlt, comp, ui, uiSel, content;
+    lg::Renderer glass; // blur chain + glass, from the library
     ComPtr<ID3D11ShaderResourceView> wallSRV;
     int wallW = 0, wallH = 0;
 
@@ -281,11 +282,10 @@ struct App
     bool probeBlocking = false; // screenshots only: wait for the read-back so the result is deterministic
     float luma[ElCount] = {};
 
-    ComPtr<ID3D11VertexShader> vsFull, vsGlass;
-    ComPtr<ID3D11PixelShader> psScene, psDown, psUp, psGlass;
+    ComPtr<ID3D11VertexShader> vsFull, vsRect;
+    ComPtr<ID3D11PixelShader> psScene;
     ComPtr<ID3D11Buffer> cbFrame, cbPass;
     ComPtr<ID3D11SamplerState> sLin;
-    ComPtr<ID3D11BlendState> bsPremul;
     ComPtr<ID3D11RasterizerState> rs;
     ComPtr<ID3D11DepthStencilState> dsOff;
     GpuTimer timer;
@@ -398,10 +398,23 @@ static RT MakeRT(int w, int h, DXGI_FORMAT texFmt, DXGI_FORMAT viewFmt)
 static ComPtr<ID3DBlob> Compile(const std::string& src, const char* entry, const char* target)
 {
     ComPtr<ID3DBlob> code, err;
-    HRESULT hr = D3DCompile(src.data(), src.size(), "shaders.hlsl", nullptr, nullptr, entry, target,
+    HRESULT hr = D3DCompile(src.data(), src.size(), "demo_shaders.hlsl", nullptr, nullptr, entry, target,
                             D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &err);
     if (FAILED(hr)) Fail(entry, hr, err ? (const char*)err->GetBufferPointer() : "");
     return code;
+}
+
+static std::string ReadTextFile(const std::wstring& path)
+{
+    std::string s;
+    if (FILE* f = _wfopen(path.c_str(), L"rb"))
+    {
+        char buf[4096];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n);
+        fclose(f);
+    }
+    return s;
 }
 
 static std::string LoadShaderSource(const std::wstring& overridePath)
@@ -523,30 +536,35 @@ static void CreateDevice(bool highPerf, bool debug, const std::wstring& shaderPa
     g.swap->SetMaximumFrameLatency(1);
     g.waitable = g.swap->GetFrameLatencyWaitableObject();
 
-    // shaders
+    // the demo's own shaders: page/wallpaper scene and desktop change detection
     std::string src = LoadShaderSource(shaderPath);
     auto vsF = Compile(src, "VS_Full", "vs_5_0");
-    auto vsG = Compile(src, "VS_Glass", "vs_5_0");
+    auto vsR = Compile(src, "VS_Rect", "vs_5_0");
     auto psS = Compile(src, "PS_Scene", "ps_5_0");
-    auto psD = Compile(src, "PS_Down", "ps_5_0");
-    auto psU = Compile(src, "PS_Up", "ps_5_0");
-    auto psG = Compile(src, "PS_Glass", "ps_5_0");
     auto psX = Compile(src, "PS_Diff", "ps_5_0");
     CHK(g.dev->CreateVertexShader(vsF->GetBufferPointer(), vsF->GetBufferSize(), nullptr, &g.vsFull));
-    CHK(g.dev->CreateVertexShader(vsG->GetBufferPointer(), vsG->GetBufferSize(), nullptr, &g.vsGlass));
+    CHK(g.dev->CreateVertexShader(vsR->GetBufferPointer(), vsR->GetBufferSize(), nullptr, &g.vsRect));
     CHK(g.dev->CreatePixelShader(psS->GetBufferPointer(), psS->GetBufferSize(), nullptr, &g.psScene));
-    CHK(g.dev->CreatePixelShader(psD->GetBufferPointer(), psD->GetBufferSize(), nullptr, &g.psDown));
-    CHK(g.dev->CreatePixelShader(psU->GetBufferPointer(), psU->GetBufferSize(), nullptr, &g.psUp));
-    CHK(g.dev->CreatePixelShader(psG->GetBufferPointer(), psG->GetBufferSize(), nullptr, &g.psGlass));
     CHK(g.dev->CreatePixelShader(psX->GetBufferPointer(), psX->GetBufferSize(), nullptr, &g.psDiff));
 
+    // the glass: --shader replaces the library's embedded HLSL, for tuning without rebuilding
+    {
+        std::string libSrc;
+        if (!g.libShaderPath.empty())
+        {
+            libSrc = ReadTextFile(g.libShaderPath);
+            if (libSrc.empty()) Fail("reading --shader file", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+        }
+        HRESULT ghr = g.glass.Initialize(g.dev.Get(), libSrc.empty() ? nullptr : libSrc.c_str());
+        if (FAILED(ghr)) Fail("lg::Renderer::Initialize", ghr, g.glass.LastError());
+    }
     // constant buffers
     D3D11_BUFFER_DESC bd{};
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.ByteWidth = sizeof(FrameCB);
     CHK(g.dev->CreateBuffer(&bd, nullptr, &g.cbFrame));
-    bd.ByteWidth = sizeof(ClusterCB);
+    bd.ByteWidth = sizeof(RectCB);
     CHK(g.dev->CreateBuffer(&bd, nullptr, &g.cbPass));
 
     // states
@@ -556,19 +574,6 @@ static void CreateDevice(bool highPerf, bool debug, const std::wstring& shaderPa
     smp.MaxLOD = D3D11_FLOAT32_MAX;
     CHK(g.dev->CreateSamplerState(&smp, &g.sLin));
 
-    D3D11_BLEND_DESC bl{};
-    bl.RenderTarget[0].BlendEnable = TRUE;
-    bl.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
-    bl.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-    bl.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-    bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-    bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-    bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-    bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    CHK(g.dev->CreateBlendState(&bl, &g.bsPremul));
-    bl.RenderTarget[0].BlendEnable = FALSE;
-    bl.RenderTarget[0].RenderTargetWriteMask = 0;
-    CHK(g.dev->CreateBlendState(&bl, &g.bsNoWrite));
     D3D11_QUERY_DESC oq{D3D11_QUERY_OCCLUSION, 0};
     CHK(g.dev->CreateQuery(&oq, &g.diffQuery));
 
@@ -629,7 +634,7 @@ static void IssueDiff()
     c->OMSetBlendState(nullptr, nullptr, 0xffffffff); // colour writes stay on so the pixel shader (and its discard) must run
     c->IASetInputLayout(nullptr);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    c->VSSetShader(g.vsGlass.Get(), nullptr, 0);
+    c->VSSetShader(g.vsRect.Get(), nullptr, 0);
     c->PSSetShader(g.psDiff.Get(), nullptr, 0);
     ID3D11Buffer* cbs[2] = {g.cbFrame.Get(), g.cbPass.Get()};
     c->VSSetConstantBuffers(0, 2, cbs);
@@ -639,7 +644,7 @@ static void IssueDiff()
     c->Begin(g.diffQuery.Get());
     for (const RECT& r : g.prevRects)
     {
-        ClusterCB cb{};
+        RectCB cb{};
         cb.bounds[0] = (float)r.left; cb.bounds[1] = (float)r.top; cb.bounds[2] = (float)r.right; cb.bounds[3] = (float)r.bottom;
         c->UpdateSubresource(g.cbPass.Get(), 0, nullptr, &cb, 0, 0);
         c->Draw(4, 0);
@@ -1153,16 +1158,10 @@ static void CreateSizeResources()
     g.uiBmp = TargetBitmap(g.ui.tex.Get());
     g.uiSel = MakeRT(g.vw, g.vh, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM);
     g.uiSelBmp = TargetBitmap(g.uiSel.tex.Get());
-    for (int i = 1; i <= App::kLevels; i++)
-    {
-        int w = std::max(1, g.vw >> i), h = std::max(1, g.vh >> i);
-        g.down[i] = MakeRT(w, h, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
-        if (i < App::kLevels) g.up[i] = MakeRT(w, h, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
-    }
-
-    // CPU-readable copy of the most blurred level, for the backdrop luminance probe
-    g.probeW = g.down[App::kLevels].w;
-    g.probeH = g.down[App::kLevels].h;
+    // CPU-readable copy of the most blurred level of the library's blur chain, for the
+    // backdrop luminance probe (each level halves the size, all are R8G8B8A8_UNORM_SRGB)
+    g.probeW = std::max(1, g.vw >> lg::Renderer::Levels());
+    g.probeH = std::max(1, g.vh >> lg::Renderer::Levels());
     D3D11_TEXTURE2D_DESC pd{};
     pd.Width = g.probeW;
     pd.Height = g.probeH;
@@ -1227,13 +1226,12 @@ static void DestroyDevice()
     g.uiBmp.Reset(); g.uiSelBmp.Reset(); g.brush.Reset(); g.d2d.Reset();
     g.backRTV.Reset(); g.backRTVRaw.Reset(); g.backTex.Reset();
     g.scene = RT{}; g.sceneAlt = RT{}; g.comp = RT{}; g.ui = RT{}; g.uiSel = RT{}; g.content = RT{};
-    for (auto& r : g.down) r = RT{};
-    for (auto& r : g.up) r = RT{};
+    g.glass.Shutdown();
     g.wallSRV.Reset(); g.probeTex.Reset();
-    g.vsFull.Reset(); g.vsGlass.Reset();
-    g.psScene.Reset(); g.psDown.Reset(); g.psUp.Reset(); g.psGlass.Reset(); g.psDiff.Reset();
+    g.vsFull.Reset(); g.vsRect.Reset();
+    g.psScene.Reset(); g.psDiff.Reset();
     g.cbFrame.Reset(); g.cbPass.Reset(); g.sLin.Reset();
-    g.bsPremul.Reset(); g.bsNoWrite.Reset(); g.rs.Reset(); g.dsOff.Reset();
+    g.bsNoWrite.Reset(); g.rs.Reset(); g.dsOff.Reset();
     g.diffQuery.Reset();
     g.timer = GpuTimer{};
     g.dupl.Reset(); g.output.Reset();
@@ -1631,43 +1629,40 @@ static void Pass(ID3D11RenderTargetView* rtv, int w, int h, ID3D11PixelShader* p
     ID3D11ShaderResourceView* srvs[4] = {s0, s1, s2, s3};
     g.ctx->PSSetShaderResources(0, 4, srvs);
 }
-static void DrawCluster(const Shape* shapes, int n, float opacity, float layer, float gammaOut)
+// The demo lays its shapes out in DIPs; the library works in pixels.
+static lg::Shape ToLg(const Shape& sh)
 {
-    ClusterCB cb{};
-    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     const float s = g.scale;
-    n = std::min(n, 8);
-    for (int i = 0; i < n; i++)
-    {
-        const Shape& sh = shapes[i];
-        x0 = std::min(x0, sh.cx - sh.hx);
-        y0 = std::min(y0, sh.cy - sh.hy);
-        x1 = std::max(x1, sh.cx + sh.hx);
-        y1 = std::max(y1, sh.cy + sh.hy);
-        float inr = std::min(sh.hx, sh.hy);
-        ShapeGPU& o = cb.shapes[i];
-        o.box[0] = sh.cx * s; o.box[1] = sh.cy * s; o.box[2] = sh.hx * s; o.box[3] = sh.hy * s;
-        o.a[0] = std::min(sh.radius, inr) * s; o.a[1] = sh.n; o.a[2] = sh.k * s; o.a[3] = sh.frost;
-        o.b[0] = sh.tint; o.b[1] = sh.refr; o.b[2] = sh.lens; o.b[3] = sh.press;
-        float bezel = sh.bezelAbs > 0 ? sh.bezelAbs : g.cur.bezel * sh.bezelMul;
-        o.c[0] = std::min(bezel, 0.85f * inr) * s; // the bezel never exceeds the shape itself
-        o.c[1] = sh.pol; o.c[2] = sh.rim; o.c[3] = sh.dispAdd;
-    }
-    const float margin = 50; // smooth-union bulge + shadow reach
-    cb.bounds[0] = clampv(floorf((x0 - margin) * s), 0.f, (float)g.vw);
-    cb.bounds[1] = clampv(floorf((y0 - margin) * s), 0.f, (float)g.vh);
-    cb.bounds[2] = clampv(ceilf((x1 + margin) * s), 0.f, (float)g.vw);
-    cb.bounds[3] = clampv(ceilf((y1 + margin) * s), 0.f, (float)g.vh);
-    if (cb.bounds[2] <= cb.bounds[0] || cb.bounds[3] <= cb.bounds[1]) return;
-    cb.info[0] = (float)n;
-    cb.info[1] = opacity;
-    cb.info[2] = layer;
-    cb.info[3] = gammaOut;
-    if (gammaOut > 0.5f) g.curRects.push_back(RECT{(LONG)cb.bounds[0], (LONG)cb.bounds[1], (LONG)cb.bounds[2], (LONG)cb.bounds[3]});
-    g.ctx->UpdateSubresource(g.cbPass.Get(), 0, nullptr, &cb, 0, 0);
-    g.ctx->Draw(4, 0);
+    lg::Shape o;
+    o.x = sh.cx * s; o.y = sh.cy * s; o.halfWidth = sh.hx * s; o.halfHeight = sh.hy * s;
+    o.radius = sh.radius * s; o.cornerExponent = sh.n; o.merge = sh.k * s;
+    o.frost = sh.frost; o.tint = sh.tint; o.refraction = sh.refr; o.magnify = sh.lens; o.press = sh.press;
+    o.bezel = (sh.bezelAbs > 0 ? sh.bezelAbs : g.cur.bezel * sh.bezelMul) * s;
+    o.polarity = sh.pol; o.rim = sh.rim; o.dispersion = sh.dispAdd;
+    return o;
 }
 
+static lg::Material GlassMaterial()
+{
+    lg::Material m;
+    m.refraction = 2.0f * g.cur.refr;
+    m.falloff = 1.35f;
+    m.dispersion = g.cur.disp;
+    m.bezel = g.cur.bezel * g.scale;
+    m.tint = g.cur.tint;
+    m.saturation = 1.35f;
+    m.specular = 1.0f;
+    m.shadow = 0.30f;
+    m.accent[0] = 0.0f; m.accent[1] = 0.19f; m.accent[2] = 1.0f; m.accent[3] = clampv(g.cur.accent, 0.f, 1.f);
+    // ink for icons seen through a lens (linear): #0A84FF on dark glass, #007AFF on light, white on tinted glass
+    float tp = clampv(g.pol[ElTab].x * 0.5f + 0.5f, 0.f, 1.f), ac = clampv(g.cur.accent, 0.f, 1.f);
+    m.ink[0] = lerpf(lerpf(0.0f, 0.0030f, tp), 1.f, ac); m.ink[1] = lerpf(lerpf(0.194f, 0.231f, tp), 1.f, ac); m.ink[2] = 1.0f;
+    // key light from the top-left; it swings a little with the pointer, like tilting a phone
+    float lx = -0.55f + g.lx * 0.9f, ly = -0.85f + g.ly * 0.35f, ll = sqrtf(lx * lx + ly * ly);
+    m.lightDir[0] = lx / ll; m.lightDir[1] = ly / ll;
+    m.pointer[0] = g.mx * g.scale; m.pointer[1] = g.my * g.scale;
+    return m;
+}
 static void BuildBaseShapes(std::vector<Shape>& out)
 {
     const float frost = clampv(g.cur.frost, 0.f, 1.f);
@@ -1716,13 +1711,6 @@ static void BuildBaseShapes(std::vector<Shape>& out)
         out.push_back(s);
     }
 }
-static float ShapeGap(const Shape& a, const Shape& b)
-{
-    float dx = std::max(0.f, fabsf(a.cx - b.cx) - (a.hx + b.hx));
-    float dy = std::max(0.f, fabsf(a.cy - b.cy) - (a.hy + b.hy));
-    return sqrtf(dx * dx + dy * dy);
-}
-
 // Average perceptual brightness (0..1) of the blurred backdrop behind a rectangle.
 static float RectLuma(const BYTE* data, UINT pitch, const RectF& r)
 {
@@ -1773,7 +1761,7 @@ static void ProbeIssue(ID3D11DeviceContext* c)
 {
     if (!ProbeActive() || g.probeState != 0 || !g.sceneDirty) return;
     if (!g.probeBlocking && Now() - g.probeT < 0.08) return; // a dozen measurements a second is plenty
-    c->CopyResource(g.probeTex.Get(), g.down[App::kLevels].tex.Get());
+    c->CopyResource(g.probeTex.Get(), g.glass.BlurLevel(lg::Renderer::Levels()));
     g.probeState = 1;
     g.probeT = Now();
     g.sceneDirty = false;
@@ -1810,21 +1798,6 @@ static void Render()
     f.content[0] = floorf((g.vw - g.content.w) * 0.5f); f.content[1] = floorf(-g.scrollPos * s + 0.5f) ;
     f.content[2] = (float)std::max(g.content.w, 1); f.content[3] = (float)std::max(g.content.h, 1);
     if (g.plain) f.content[0] = -1e6f;
-    f.pointer[0] = g.mx * s; f.pointer[1] = g.my * s;
-    {
-        // key light from the top-left; it swings a little with the pointer, like tilting a phone
-        float lx = -0.55f + g.lx * 0.9f, ly = -0.85f + g.ly * 0.35f, ll = sqrtf(lx * lx + ly * ly);
-        f.pointer[2] = lx / ll; f.pointer[3] = ly / ll;
-    }
-    f.optics[0] = 2.0f * g.cur.refr; f.optics[1] = 1.35f; f.optics[3] = g.cur.disp;
-    f.material[0] = g.cur.tint; f.material[1] = 1.35f; f.material[2] = 1.0f; f.material[3] = 0.30f;
-    f.accent[0] = 0.0f; f.accent[1] = 0.19f; f.accent[2] = 1.0f; f.accent[3] = clampv(g.cur.accent, 0.f, 1.f);
-    {
-        // accent ink for icons seen through a lens (linear): #0A84FF on dark glass, #007AFF on light
-        float tp = clampv(g.pol[ElTab].x * 0.5f + 0.5f, 0.f, 1.f);
-        float ac = clampv(g.cur.accent, 0.f, 1.f);
-        f.extra[0] = lerpf(lerpf(0.0f, 0.0030f, tp), 1.f, ac); f.extra[1] = lerpf(lerpf(0.194f, 0.231f, tp), 1.f, ac); f.extra[2] = 1.0f;
-    }
     c->UpdateSubresource(g.cbFrame.Get(), 0, nullptr, &f, 0, 0);
 
     // fixed state (Direct2D shares the context, so set everything every frame)
@@ -1849,178 +1822,146 @@ static void Render()
         Pass(g.scene.rtv.Get(), g.vw, g.vh, g.psScene.Get(), g.wallSRV.Get(), g.content.srv.Get());
         c->Draw(3, 0);
     }
-
-    // 2. blur chain
-    const float offset = (0.90f + 0.90f * clampv(g.cur.frost, 0.f, 1.f)) * std::max(1.f, sqrtf(s));
-    ID3D11ShaderResourceView* src = g.scene.srv.Get();
-    ClusterCB bcb{};
-    for (int i = 1; i <= App::kLevels; i++)
-    {
-        bcb.bounds[0] = 0.5f / g.down[i].w; bcb.bounds[1] = 0.5f / g.down[i].h; bcb.bounds[2] = offset;
-        c->UpdateSubresource(g.cbPass.Get(), 0, nullptr, &bcb, 0, 0);
-        Pass(g.down[i].rtv.Get(), g.down[i].w, g.down[i].h, g.psDown.Get(), src);
-        c->Draw(3, 0);
-        src = g.down[i].srv.Get();
-    }
     ID3D11ShaderResourceView* none[4] = {};
-    c->PSSetShaderResources(0, 4, none);
-    c->OMSetRenderTargets(0, nullptr, nullptr);
+
+    // 2. blur chain (library); the luminance probe reads its deepest level
+    {
+        HRESULT hr = g.glass.PrepareBackdrop(c, g.scene.srv.Get(), g.vw, g.vh, g.cur.frost, s);
+        if (FAILED(hr)) Fail("lg::Renderer::PrepareBackdrop", hr, g.glass.LastError());
+    }
     ProbePoll();
     ProbeIssue(c);
-    for (int i = App::kLevels - 1; i >= 1; i--)
-    {
-        const RT& from = (i == App::kLevels - 1) ? g.down[App::kLevels] : g.up[i + 1];
-        bcb.bounds[0] = 0.5f / from.w; bcb.bounds[1] = 0.5f / from.h; bcb.bounds[2] = offset;
-        c->UpdateSubresource(g.cbPass.Get(), 0, nullptr, &bcb, 0, 0);
-        Pass(g.up[i].rtv.Get(), g.up[i].w, g.up[i].h, g.psUp.Get(), src);
-        c->Draw(3, 0);
-        src = g.up[i].srv.Get();
-    }
-    ID3D11ShaderResourceView* blurSRV = src;
-    ID3D11ShaderResourceView* lightSRV = g.down[1].srv.Get(); // half-res, only lightly blurred
 
-    // 3. glass: group shapes that are close enough to flow into each other
+    // 3. glass shapes
     std::vector<Shape> shapes;
     shapes.reserve(8);
     BuildBaseShapes(shapes);
-    std::stable_sort(shapes.begin(), shapes.end(), [](const Shape& a, const Shape& b) { return a.k < b.k; });
-    int n = (int)shapes.size();
-    int group[16];
-    for (int i = 0; i < n; i++) group[i] = i;
-    for (bool changed = true; changed;)
-    {
-        changed = false;
-        for (int i = 0; i < n; i++)
-            for (int j = i + 1; j < n; j++)
-                if (group[i] != group[j] && ShapeGap(shapes[i], shapes[j]) < std::max(shapes[i].k, shapes[j].k) + 2)
-                {
-                    int from = std::max(group[i], group[j]), to = std::min(group[i], group[j]);
-                    for (int q = 0; q < n; q++)
-                        if (group[q] == from) group[q] = to;
-                    changed = true;
-                }
-    }
+    std::vector<lg::Shape> base;
+    for (const Shape& sh : shapes) base.push_back(ToLg(sh));
+    std::vector<lg::Shape> lenses;
 
     const float tabA = clampv(g.lensAmt.x, 0.f, 1.3f), slA = clampv(g.sLensAmt.x, 0.f, 1.3f);
     const float tabOp = smooth(0.0f, 0.22f, tabA), slOp = smooth(0.0f, 0.25f, slA);
-    const bool lens = tabOp > 0.004f || slOp > 0.004f;
-
-    auto drawBase = [&](float gammaOut)
+    float lensOpacity[2] = {};
+    if (tabOp > 0.004f)
     {
-        for (int gi = 0; gi < n; gi++)
+        // The selection lens. Touched, the platter lifts off the bar as a clear pebble of
+        // glass (109 x 75) that stays glued to the pointer. Measured from the real thing:
+        //  - it magnifies its middle, and its rim pulls the surroundings inward, so the
+        //    bar's own edge shows up again inside the lens as a second, smaller outline;
+        //  - it is taller than the bar, and at either end it hangs over the bar's end by
+        //    about 10 pt before it starts to squash (narrower and taller, like a drop).
+        float a = clampv(tabA, 0.f, 1.f);
+        float hx = lerpf(41.5f, 54.5f, a), hy = lerpf(29.f, 37.5f, a), cx = g.lensX.x;
+        float st = clampv(fabsf(g.lensX.v) / 3200.f, 0.f, 0.22f);
+        hx *= 1 + st;
+        hy *= 1 - 0.5f * st;
+        float pr = clampv(g.press[2].x, 0.f, 1.3f);
+        const float hang = 11 * a;
+        float barL = g.rTab.x - 7 * pr - hang, barR = g.rTab.x + g.rTab.w + 7 * pr + hang;
+        float overL = barL - (cx - hx), overR = (cx + hx) - barR, over = std::max(overL, overR);
+        if (over > 0)
         {
-            Shape cl[8];
-            int cn = 0;
-            for (int i = 0; i < n; i++)
-                if (group[i] == gi && cn < 8) cl[cn++] = shapes[i];
-            if (cn) DrawCluster(cl, cn, 1.f, 0.f, gammaOut);
+            float dir = overL > overR ? 1.f : -1.f, sq = std::min(over, hx * 0.30f), before = hx;
+            hx -= sq * 0.5f;
+            cx += dir * (sq * 0.5f + (over - sq));
+            hy *= std::min(1 + 1.5f * (before / hx - 1), 1.25f);
         }
-    };
-    auto drawLens = [&](float gammaOut)
+        Shape sh{};
+        sh.cx = cx; sh.cy = g.rTab.cy(); sh.hx = hx; sh.hy = hy;
+        sh.radius = hy; sh.n = lerpf(2.0f, 2.25f, a); sh.k = 1; // ends a touch squarer than a circle
+        sh.frost = 0; sh.tint = 0; sh.lens = 0.20f * a; sh.press = 0.10f * a;
+        sh.refr = -0.25f * a;      // negative: the rim samples outward and pulls the outside in
+        // The rim that pulls the surroundings in is a thin band at the very edge, so the icon and
+        // label in the middle are only magnified, never bent, even while the lens moves or lifts.
+        sh.bezelAbs = 10;
+        sh.pol = g.pol[ElTab].x; sh.rim = 0.10f; sh.dispAdd = 0.32f;
+        lensOpacity[lenses.size()] = tabOp;
+        lenses.push_back(ToLg(sh));
+    }
+    if (slOp > 0.004f)
     {
-        if (tabOp > 0.004f)
+        float x0, x1, cy;
+        SliderTrack(g.sliderIdx, x0, x1, cy);
+        Shape sh{};
+        sh.cx = SliderThumbX(g.sliderIdx); sh.cy = cy;
+        sh.hx = 16 + 12 * slA; sh.hy = 10 + 8 * slA;
+        sh.radius = sh.hy; sh.n = 2; sh.k = 1;
+        sh.frost = 0; sh.tint = 0; sh.refr = -0.22f; sh.lens = 0.14f * slA; sh.press = 0.5f * slA;
+        sh.bezelAbs = 6; sh.pol = 1; sh.rim = 0.45f; sh.dispAdd = 0.08f;
+        lensOpacity[lenses.size()] = slOp;
+        lenses.push_back(ToLg(sh));
+    }
+    const bool lens = !lenses.empty();
+    const lg::Material material = GlassMaterial();
+
+    // Draws through the library; with premultiplied sRGB output (the transparent desktop
+    // window) the covered rectangles are kept for partial presentation.
+    auto draw = [&](ID3D11RenderTargetView* target, bool premulSrgb, bool lensLayer)
+    {
+        lg::DrawParams p;
+        p.target = target;
+        p.width = g.vw;
+        p.height = g.vh;
+        p.scale = s;
+        p.premultipliedSrgbOutput = premulSrgb;
+        lg::Rect rects[16];
+        int drawn = 0;
+        if (!lensLayer)
         {
-            // The selection lens. Touched, the platter lifts off the bar as a clear pebble of
-            // glass (109 x 75) that stays glued to the pointer. Measured from the real thing:
-            //  - it magnifies its middle, and its rim pulls the surroundings inward, so the
-            //    bar's own edge shows up again inside the lens as a second, smaller outline;
-            //  - it is taller than the bar, and at either end it hangs over the bar's end by
-            //    about 10 pt before it starts to squash (narrower and taller, like a drop).
-            float a = clampv(tabA, 0.f, 1.f);
-            float hx = lerpf(41.5f, 54.5f, a), hy = lerpf(29.f, 37.5f, a), cx = g.lensX.x;
-            float st = clampv(fabsf(g.lensX.v) / 3200.f, 0.f, 0.22f);
-            hx *= 1 + st;
-            hy *= 1 - 0.5f * st;
-            float pr = clampv(g.press[2].x, 0.f, 1.3f);
-            const float hang = 11 * a;
-            float barL = g.rTab.x - 7 * pr - hang, barR = g.rTab.x + g.rTab.w + 7 * pr + hang;
-            float overL = barL - (cx - hx), overR = (cx + hx) - barR, over = std::max(overL, overR);
-            if (over > 0)
+            p.overlay = g.ui.srv.Get(); // HUD, buttons, labels
+            drawn = g.glass.Draw(c, p, base.data(), (int)base.size(), material, rects, 16);
+        }
+        else
+        {
+            // each lens refracts the finished base layer (glass + icons), no blur; the icon
+            // mask seen through it takes the ink colour
+            p.layer = lg::Layer::Lens;
+            p.backdrop = g.comp.srv.Get();
+            p.overlay = g.uiSel.srv.Get();
+            for (size_t i = 0; i < lenses.size() && drawn < 16; i++)
             {
-                float dir = overL > overR ? 1.f : -1.f, sq = std::min(over, hx * 0.30f), before = hx;
-                hx -= sq * 0.5f;
-                cx += dir * (sq * 0.5f + (over - sq));
-                hy *= std::min(1 + 1.5f * (before / hx - 1), 1.25f);
+                p.opacity = lensOpacity[i];
+                drawn += g.glass.Draw(c, p, &lenses[i], 1, material, rects + drawn, 16 - drawn);
             }
-            Shape sh{};
-            sh.cx = cx; sh.cy = g.rTab.cy(); sh.hx = hx; sh.hy = hy;
-            sh.radius = hy; sh.n = lerpf(2.0f, 2.25f, a); sh.k = 1; // ends a touch squarer than a circle
-            sh.frost = 0; sh.tint = 0; sh.lens = 0.20f * a; sh.press = 0.10f * a;
-            sh.refr = -0.25f * a;      // negative: the rim samples outward and pulls the outside in
-            sh.bezelAbs = 0.9f * hy;   // a wide, gentle rim
-            sh.pol = g.pol[ElTab].x; sh.rim = 0.10f; sh.dispAdd = 0.32f;
-            DrawCluster(&sh, 1, tabOp, 1.f, gammaOut);
         }
-        if (slOp > 0.004f)
-        {
-            float x0, x1, cy;
-            SliderTrack(g.sliderIdx, x0, x1, cy);
-            Shape sh{};
-            sh.cx = SliderThumbX(g.sliderIdx); sh.cy = cy;
-            sh.hx = 16 + 12 * slA; sh.hy = 10 + 8 * slA;
-            sh.radius = sh.hy; sh.n = 2; sh.k = 1;
-            sh.frost = 0; sh.tint = 0; sh.refr = -0.22f; sh.lens = 0.14f * slA; sh.press = 0.5f * slA;
-            sh.bezelAbs = 0.9f * sh.hy; sh.pol = 1; sh.rim = 0.45f; sh.dispAdd = 0.08f;
-            DrawCluster(&sh, 1, slOp, 1.f, gammaOut);
-        }
-    };
-    auto glassState = [&]()
-    {
-        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        c->VSSetShader(g.vsGlass.Get(), nullptr, 0);
-        c->OMSetBlendState(g.bsPremul.Get(), nullptr, 0xffffffff);
-    };
-    auto unbind = [&]()
-    {
-        c->PSSetShaderResources(0, 4, none);
-        c->OMSetRenderTargets(0, nullptr, nullptr);
+        if (premulSrgb)
+            for (int i = 0; i < std::min(drawn, 16); i++)
+                g.curRects.push_back(RECT{rects[i].left, rects[i].top, rects[i].right, rects[i].bottom});
     };
 
-    unbind();
+    c->PSSetShaderResources(0, 4, none);
+    c->OMSetRenderTargets(0, nullptr, nullptr);
     if (!transparentOut)
     {
         // opaque output: glass is drawn over a copy of the scene
         c->CopyResource(lens ? g.comp.tex.Get() : g.backTex.Get(), g.scene.tex.Get());
-        glassState();
-        Pass(lens ? g.comp.rtv.Get() : g.backRTV.Get(), g.vw, g.vh, g.psGlass.Get(), g.scene.srv.Get(), blurSRV, g.ui.srv.Get(), lightSRV);
-        drawBase(0);
+        draw(lens ? g.comp.rtv.Get() : g.backRTV.Get(), false, false);
         if (lens)
         {
-            // 4. the lens refracts the finished base layer (glass + icons), no blur
-            unbind();
+            // 4. lenses over the finished base layer
             c->CopyResource(g.backTex.Get(), g.comp.tex.Get());
-            Pass(g.backRTV.Get(), g.vw, g.vh, g.psGlass.Get(), g.comp.srv.Get(), blurSRV, g.uiSel.srv.Get(), lightSRV);
-            drawLens(0);
+            draw(g.backRTV.Get(), false, true);
         }
     }
     else
     {
         // transparent output: only the glass is drawn, the real desktop shows around it
-        glassState();
         if (lens)
         {
             c->CopyResource(g.comp.tex.Get(), g.scene.tex.Get());
-            Pass(g.comp.rtv.Get(), g.vw, g.vh, g.psGlass.Get(), g.scene.srv.Get(), blurSRV, g.ui.srv.Get(), lightSRV);
-            drawBase(0);
-            unbind();
+            draw(g.comp.rtv.Get(), false, false);
         }
         const float clear[4] = {0, 0, 0, 0};
         c->ClearRenderTargetView(g.backRTVRaw.Get(), clear);
-        Pass(g.backRTVRaw.Get(), g.vw, g.vh, g.psGlass.Get(), g.scene.srv.Get(), blurSRV, g.ui.srv.Get(), lightSRV);
-        drawBase(1);
-        if (lens)
-        {
-            Pass(g.backRTVRaw.Get(), g.vw, g.vh, g.psGlass.Get(), g.comp.srv.Get(), blurSRV, g.uiSel.srv.Get(), lightSRV);
-            drawLens(1);
-        }
+        draw(g.backRTVRaw.Get(), true, false);
+        if (lens) draw(g.backRTVRaw.Get(), true, true);
     }
-    unbind();
     g.timer.end(c);
     g.cpuMsSum += (Now() - cpu0) * 1000.0;
     g.cpuSamples++;
     g.renderedFrames++;
 }
-
 static void Frame()
 {
     if (g.vw <= 0 || g.vh <= 0 || !g.swap) return;
@@ -2448,6 +2389,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     int reqW = 0, reqH = 0, frames = 120, optTab = -1, optSlens = -1;
     bool debug = false, optBlob = false, noExclude = false, noRender = false;
     int switchGpuAt = -1, switchGpuEvery = 0; // test aids: switch GPU at / every N frames of an offscreen run
+    float optLift = 1;
     float optScroll = -1, optLens = -1, blobAtX = 0, blobAtY = 0, optScale = 0, exitAfter = 0;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -2457,7 +2399,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         auto next = [&]() -> const wchar_t* { return i + 1 < argc ? argv[++i] : L""; };
         if (a == L"--shot") shotPath = next();
         else if (a == L"--bench") benchPath = next();
-        else if (a == L"--shader") shaderPath = next();
+        else if (a == L"--shader") g.libShaderPath = next();      // the glass (library HLSL)
+        else if (a == L"--demo-shader") shaderPath = next();       // the demo's page / desktop shaders
         else if (a == L"--wall") wallPath = next();
         else if (a == L"--log") logPath = next();
         else if (a == L"--ddalog") g_ddaLog = _wfopen(next(), L"wb");
@@ -2483,6 +2426,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         else if (a == L"--tab") optTab = _wtoi(next());
         else if (a == L"--scroll") optScroll = (float)_wtof(next());
         else if (a == L"--lens") optLens = (float)_wtof(next());
+        else if (a == L"--lens-lift") optLift = (float)_wtof(next()); // 0..1, how far the lens is lifted
         else if (a == L"--slens") optSlens = _wtoi(next());
         else if (a == L"--scale") optScale = (float)_wtof(next());
         else if (a == L"--blob") { swscanf(next(), L"%f,%f", &blobAtX, &blobAtY); optBlob = true; }
@@ -2588,7 +2532,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     {
         g.forceLens = true;
         g.lensX.snap(TabX(0) + kTabItem * optLens);
-        g.lensAmt.snap(1);
+        g.lensAmt.snap(clampv(optLift, 0.f, 1.f));
         g.press[2].snap(1);
     }
     if (optSlens >= 0)

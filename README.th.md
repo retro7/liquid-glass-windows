@@ -1,8 +1,9 @@
 # Liquid Glass บน Windows
 
 วัสดุกระจกแบบ Liquid Glass ของ iOS 26 / macOS 26 ที่ทำใหม่เป็นโปรแกรม Windows แบบ native
-เขียนด้วย C++17, Win32, Direct3D 11 และ Direct2D/DirectWrite เป็น exe ไฟล์เดียว ไม่มี dependency ภายนอก
-(shader ฝังอยู่ใน exe และคอมไพล์ตอนเปิดโปรแกรม)
+เขียนด้วย C++17, Win32, Direct3D 11 และ Direct2D/DirectWrite มีทั้ง**โปรแกรมเดโม**และ**library** ให้นำไปใช้ในโปรแกรมของตัวเอง
+คือ C++ API สำหรับโปรแกรมที่ใช้ Direct3D 11 และ DLL แบบ C API สำหรับ C#, Rust, Python และภาษาอื่นที่เรียกฟังก์ชัน C ได้
+(ดู [นำไปใช้ในโปรแกรมของตัวเอง](#นำไปใช้ในโปรแกรมของตัวเอง))
 
 [English](README.md)
 
@@ -19,7 +20,8 @@
 
 ## ดาวน์โหลดและรัน
 
-ดาวน์โหลด `LiquidGlass.exe` จากหน้า [Releases](../../releases) แล้วเปิดได้เลย
+ดาวน์โหลด `LiquidGlass.exe` จากหน้า [Releases](../../releases) แล้วเปิดได้เลย หน้าเดียวกันมี `liquidglass.dll`
+และไฟล์ zip ของ SDK (header, import library, static library และ C# bindings) สำหรับนำ library ไปใช้
 ต้องใช้ Windows 10 เวอร์ชัน 2004 ขึ้นไปสำหรับโหมด desktop ส่วนโหมดหน้าต่างใช้ได้กับการ์ดจอที่รองรับ Direct3D 11
 
 ```powershell
@@ -35,7 +37,75 @@
 .\build.bat
 ```
 
-ได้ไฟล์ `build\LiquidGlass.exe` สคริปต์หา Visual Studio เองด้วย `vswhere` จึงรันจาก terminal ไหนก็ได้
+สคริปต์หา Visual Studio เองด้วย `vswhere` จึงรันจาก terminal ไหนก็ได้ ได้ไฟล์ในโฟลเดอร์ `build\`:
+
+| ไฟล์ | คืออะไร |
+|---|---|
+| `LiquidGlass.exe` | โปรแกรมเดโม |
+| `liquidglass.dll` + `liquidglass.lib` | library แบบ DLL พร้อม C API และ import library |
+| `liquidglass_static.lib` | library แบบ static (ต้อง define `LG_STATIC`) |
+| `minimal.exe` | ตัวอย่าง C++ ที่เล็กที่สุด |
+
+ใช้ CMake ได้ด้วย (`cmake -S . -B out` แล้ว `cmake --build out --config Release`) และเป็นวิธีที่ง่ายที่สุดถ้าจะใส่ library ในโปรเจกต์ CMake ของตัวเอง:
+
+```cmake
+add_subdirectory(liquid-glass-windows)   # หรือ FetchContent
+target_link_libraries(your_app PRIVATE liquidglass::liquidglass)
+```
+
+## นำไปใช้ในโปรแกรมของตัวเอง
+
+library วาดกระจกทับภาพที่คุณส่งให้ ไม่ต้องใช้โปรแกรมเดโม เดโมเป็นแค่โปรแกรมหนึ่งที่เรียกใช้ library
+
+| ถ้าคุณมี... | ใช้ | เริ่มจาก |
+|---|---|---|
+| โปรแกรม C++ ที่ใช้ Direct3D 11 | `lib/include/liquidglass.h` (`lg::Renderer`) | [examples/cpp_minimal](examples/cpp_minimal/main.cpp) |
+| C#, Rust, Python, Go... กับหน้าต่างหนึ่งบาน | `liquidglass.dll` ฟังก์ชัน `lg_host_*` ใน `lib/include/liquidglass_c.h` | [examples/csharp_winforms](examples/csharp_winforms) |
+| ภาษาอื่นที่มี Direct3D 11 device ของตัวเอง | `liquidglass.dll` ฟังก์ชัน `lg_renderer_*` | `liquidglass_c.h` |
+
+### C++ (Direct3D 11)
+
+```cpp
+#include "liquidglass.h"
+
+lg::Renderer glass;
+glass.Initialize(device);                                    // ครั้งเดียว
+
+// ทุกเฟรม หลังจากวาดฉากลง back buffer แล้ว:
+glass.PrepareBackdrop(context, sceneSrv, width, height, /*frost*/ 0.4f, /*dpi scale*/ 1.0f);
+
+lg::Shape bar;                                               // กระจกหนึ่งชิ้น หน่วยเป็นพิกเซล
+bar.x = 450; bar.y = 500; bar.halfWidth = 260; bar.halfHeight = 32; bar.radius = 32;
+bar.frost = 0.45f; bar.merge = 40;                           // หลอมรวมกับชิ้นที่ห่างไม่เกิน 40 px
+
+lg::DrawParams p;
+p.target = backBufferSrgbRtv; p.width = width; p.height = height;
+glass.Draw(context, p, &bar, 1, lg::Material{});
+```
+
+- `sceneSrv` ควรเป็น view แบบ `_SRGB` ของฉาก (เพื่อให้อ่านเป็นสี linear) และ target เป็น render target view แบบ `_SRGB`
+  library วาดกระจกทับสิ่งที่อยู่ใน target อยู่แล้ว
+- `Shape` กำหนดรูปทรงและลักษณะของแต่ละชิ้น (ฝ้า, tint, การหักเห, การขยาย, ความกว้างขอบ, กระจกมืดหรือสว่าง)
+  ส่วน `Material` เก็บค่าที่ทุกชิ้นใช้ร่วมกัน ทุกฟิลด์มีค่าเริ่มต้นและมีคำอธิบายใน header
+- ชิ้นที่ห่างกันน้อยกว่า `merge` จะถูกรวมกลุ่มและวาดเป็นรูปทรงของเหลวรูปเดียว (กลุ่มละไม่เกิน 8 ชิ้น)
+- `DrawParams::overlay` ซ้อนข้อความและไอคอนบนกระจก ส่วน `Layer::Lens` วาดเลนส์ใสทับกระจกที่วาดไปแล้ว แบบตอนแตะแถบแท็บของ iOS
+- renderer ตั้ง pipeline state ที่ต้องใช้เองและปลด resource ของตัวเองก่อนคืนค่า แต่ไม่คืน state เดิมของคุณ
+
+### C# และภาษาอื่น
+
+วาง `liquidglass.dll` ไว้ข้าง exe แล้วคัดลอก [examples/csharp_winforms/LiquidGlass.cs](examples/csharp_winforms/LiquidGlass.cs)
+ไปใส่ในโปรเจกต์ ตัว host สร้าง Direct3D device เองและวาดลงหน้าต่างของคุณ จึงไม่ต้องเขียนโค้ดกราฟิกเลย:
+
+```csharp
+var host = new LiquidGlass.Host(form.Handle);                 // ใช้การ์ดจอแยกเป็นค่าเริ่มต้น
+host.SetBackdrop(pixels, width, height, stride);             // ภาพ BGRA 32 บิตอะไรก็ได้
+var bar = LiquidGlass.Shape.Capsule(450, 500, 520, 64);
+bar.Frost = 0.42f;
+host.Render(new[] { bar }, null, LiquidGlass.Material.Default);   // เรียกทุกเฟรม
+```
+
+รันตัวอย่างด้วย `dotnet run -c Release` ในโฟลเดอร์ `examples/csharp_winforms` หลังจากรัน `build.bat` แล้ว
+ภาษาอื่นเรียกฟังก์ชัน C ชุดเดียวกัน ดูคำอธิบายได้ใน `liquidglass_c.h`
 
 ## การควบคุม
 
@@ -93,7 +163,7 @@
 | รายการที่เลือก | แผ่นรองสีเข้มกว่า 76 pt ไอคอนและชื่อเป็นสีฟ้าของระบบ |
 | ตอนแตะ | ทั้งแถบพองออก (ข้างละ 7 pt, บนล่าง 3 pt) แผ่นรองกลายเป็นเลนส์ใสราว 100 x 69 pt |
 | ตอนลาก | เลนส์เกาะตามเมาส์ ไอคอนเป็นสีฟ้าเฉพาะส่วนที่อยู่ใต้เลนส์ |
-| ตัวเลนส์ | ทรงก้อนกรวดมน สูงกว่าแถบ ตรงกลางขยายภาพ ขอบดึงสิ่งรอบข้างเข้ามา จึงเห็นปลายแถบซ้อนอยู่ข้างใน ขอบรุ้งอยู่ที่ริมเท่านั้น |
+| ตัวเลนส์ | ทรงก้อนกรวดมน สูงกว่าแถบ ไอคอนและชื่อข้างในถูกขยายโดยไม่บิด มีเพียงแถบบางๆ ที่ริมที่ดึงสิ่งรอบข้างเข้ามาพร้อมขอบรุ้ง |
 | ตอนดันสุดปลาย | เลนส์ยื่นเลยปลายแถบออกไปราว 10 pt แล้วจึงถูกบีบ (ราว 92 x 78 pt) |
 | ตอนปล่อย | เลนส์หดกลับเป็นแผ่นรองภายในราว 0.25 วินาที ไม่เด้งกลับไปมา |
 
@@ -123,7 +193,7 @@
 | `--tab 0-4` | preset เริ่มต้น |
 | `--wall <ไฟล์รูป>` | กำหนดพื้นหลัง (โหมดหน้าต่าง) ค่าเริ่มต้นคือ wallpaper ของเครื่อง |
 | `--bg 1` | ใช้พื้นหลังเคลื่อนไหวที่โปรแกรมสร้างเองแทน wallpaper |
-| `--shader <ไฟล์ .hlsl>` | โหลด shader จากไฟล์แทนตัวที่ฝังไว้ (ไว้จูนโดยไม่ต้อง build) |
+| `--shader <ไฟล์ .hlsl>` | โหลด shader ของกระจกจากไฟล์ (`lib/src/liquidglass_shaders.hlsl`) แทนตัวที่ฝังใน library ไว้จูนโดยไม่ต้อง build ส่วน `--demo-shader` ทำแบบเดียวกันกับ shader ของเดโมเอง |
 | `--shot <ไฟล์ .png>` | เรนเดอร์แบบไม่เปิดหน้าต่างแล้วบันทึกภาพ ใช้คู่กับ `--size WxH`, `--scale`, `--scroll`, `--lens <ตำแหน่ง>`, `--slens`, `--blob x,y`, `--panel 0/1` ถ้าใส่ `--desktop` ด้วยจะได้ภาพ desktop จริงที่มีกระจกทับ |
 | `--plain` | แสดงเฉพาะแถบล่างบนภาพพื้นหลังแบบ 1:1 ใช้เทียบกับภาพอ้างอิง เช่น `--plain --wall ภาพ.png --size 1206x900 --scale 3` |
 | `--bench <ไฟล์ .txt>` | วัดเวลา GPU/CPU ต่อเฟรมแล้วเขียนผลลงไฟล์ |
