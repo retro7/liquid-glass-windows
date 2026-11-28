@@ -1,0 +1,11 @@
+# build output (the exe is published on the Releases page)
+build/
+*.obj
+*.res
+*.exe
+*.pdb
+
+# files written by --shot / --bench / --log / --debug
+*.err.txt
+*.d3d.txt
+liquidglass_error.txt
