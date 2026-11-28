@@ -31,7 +31,7 @@ constexpr int kMaxShapes = 8;
 
 struct FrameCB
 {
-    float view[4], scale[4], pointer[4], optics[4], material[4], accent[4], ink[4];
+    float view[4], scale[4], pointer[4], optics[4], material[4], accent[4], ink[4], model[4], darkTint[4], lightTint[4];
 };
 struct ShapeGPU
 {
@@ -350,6 +350,11 @@ int Renderer::Draw(ID3D11DeviceContext* c, const DrawParams& p, const Shape* sha
     f.material[3] = mat.shadow;
     for (int i = 0; i < 4; i++) f.accent[i] = mat.accent[i];
     for (int i = 0; i < 3; i++) f.ink[i] = mat.ink[i];
+    f.model[0] = mat.refractionModel == Refraction::Snell ? 1.f : 0.f;
+    f.model[1] = std::max(mat.ior, 1.0001f);
+    f.model[2] = std::max(mat.thickness, 0.f);
+    f.model[3] = mat.edgeDarkening;
+    for (int i = 0; i < 3; i++) { f.darkTint[i] = mat.darkTint[i]; f.lightTint[i] = mat.lightTint[i]; }
     c->UpdateSubresource(m.cbFrame.Get(), 0, nullptr, &f, 0, 0);
 
     // Group the shapes that are close enough to flow into each other. Shapes are ordered by
@@ -437,6 +442,23 @@ int Renderer::Draw(ID3D11DeviceContext* c, const DrawParams& p, const Shape* sha
     }
     Impl::Unbind(c);
     return drawn;
+}
+
+Material MaterialFor(Look look)
+{
+    Material m;
+    if (look == Look::Ios26)
+    {
+        // estimate: iOS 27 added the darkened edge and brightened the highlights
+        m.edgeDarkening = 0.0f;
+        m.specular = 0.8f;
+    }
+    return m;
+}
+
+float FrostFor(Look look, float ios27Frost)
+{
+    return look == Look::Ios26 ? ios27Frost * 0.8f : ios27Frost; // estimate: iOS 27 diffuses more
 }
 
 } // namespace lg

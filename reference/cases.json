@@ -1,0 +1,47 @@
+{
+  "about": "Reference cases for tools/fidelity/compare.ps1. The recordings themselves are not in this repository; map the video ids below to your own files in reference/videos.local.json. Coordinates are pixels of the recording.",
+  "recordings": {
+    "scroll": {
+      "what": "App Store, Arcade tab, page scrolled down and back up; tab bar at rest",
+      "ios": "27.x",
+      "glass": "Liquid Glass slider near the More Clear end",
+      "appearance": "dark",
+      "display": "402 x 874 pt at 3x (1206 x 2622 px), HDR (PQ, BT.2020) screen recording",
+      "recorded": "2026-11"
+    }
+  },
+  "tonemap": "zscale=transfer=linear:npl=203,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=clip:desat=0,zscale=transfer=iec61966-2-1:matrix=bt709:range=pc,format=rgb24",
+  "frame": { "w": 1206, "h": 2622 },
+  "scale": 2.7523,
+  "variants": {
+    "profile": [],
+    "snell": ["--refraction", "snell"],
+    "ios26-estimate": ["--look", "26"]
+  },
+  "bars": {
+    "appstore-rest": {
+      "rect": [60, 2373, 1083, 186],
+      "rimWidth": 36,
+      "ringWidth": 45,
+      "exclude": [
+        [109, 2396, 157, 142],
+        [316, 2396, 157, 142],
+        [523, 2396, 157, 142],
+        [692, 2381, 234, 170],
+        [937, 2396, 157, 142]
+      ],
+      "args": ["--appearance", "1"]
+    }
+  },
+  "maxRegistrationError": 2.0,
+  "cases": [
+    { "id": "rest-02s", "video": "scroll", "time": 2.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 },
+    { "id": "rest-03s", "video": "scroll", "time": 3.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 },
+    { "id": "rest-04s", "video": "scroll", "time": 4.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 },
+    { "id": "rest-05s", "video": "scroll", "time": 5.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 },
+    { "id": "rest-06s", "video": "scroll", "time": 6.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 },
+    { "id": "rest-19s", "video": "scroll", "time": 19.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 },
+    { "id": "rest-20s", "video": "scroll", "time": 20.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 },
+    { "id": "rest-21s", "video": "scroll", "time": 21.0, "bar": "appstore-rest", "method": "scroll-reconstruct", "search": 7 }
+  ]
+}

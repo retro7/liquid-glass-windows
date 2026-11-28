@@ -5,6 +5,9 @@ Win32, Direct3D 11 and Direct2D/DirectWrite. It comes as a **demo app** and as a
 in your own programs: a C++ API for Direct3D 11 renderers, and a DLL with a C API for C#, Rust, Python
 and anything else that can call C (see [Use it in your own program](#use-it-in-your-own-program)).
 
+It is tuned against screen recordings of a real iPhone on iOS 27, and measured against them: see
+[How close is it?](docs/FIDELITY.md).
+
 [ภาษาไทย](README.th.md)
 
 ![Overview](screenshots/1-overview.png)
@@ -95,6 +98,9 @@ glass.Draw(context, p, &bar, 1, lg::Material{});
   glass you already drew, the way the tab bar's selection lifts off in iOS: it bends what is behind it
   (`backdrop`) and shows its own `overlay` mask undistorted on top. Give the base draw a `plainTarget` to
   get the glass without its labels in the same pass, and use that as the lens's backdrop.
+- `Material::refractionModel` picks how the rim bends: the tuned `Profile` (default, closest to the recordings)
+  or `Snell` (a physically based convex rim with `ior` and `thickness`). `lg::MaterialFor(lg::Look::Ios26)`
+  gives an estimate of the iOS 26 look; the defaults are iOS 27.
 - The renderer sets the pipeline state it needs and unbinds its resources when it returns; it does not
   restore your state.
 
@@ -130,7 +136,8 @@ languages call the same C functions; `liquidglass_c.h` documents them.
 
 Window mode only: mouse wheel or drag the page to scroll, picture button to change background, drop an
 image file on the window to use it as the background. Keys: `Space` pause, `D` appearance, `B` background,
-`G` switch GPU, `H` panel, `O` desktop mode, `1`-`5` presets, `Esc` quit.
+`G` switch GPU, `H` panel, `O` desktop mode, `1`-`5` presets, `V` iOS 27 / iOS 26 look, `R` profile / Snell
+refraction, `Esc` quit.
 
 Desktop mode: clicks outside the glass go through to the windows behind. Quit with the X on the glass,
 `Ctrl+Alt+G`, or the taskbar button.
@@ -171,16 +178,18 @@ Nothing is presented while nothing moves, in either mode.
 
 ## The tab bar
 
-The bottom bar follows the iOS 26 tab bar, measured frame by frame from a dark-mode screen recording of the
-App Store app.
+The bottom bar follows the tab bar of **iOS 27** (glass slider near More Clear), measured frame by frame from
+dark-mode screen recordings of the App Store app. [docs/FIDELITY.md](docs/FIDELITY.md) has the numbers and what
+still differs.
 
 | Measured on the real bar | Used here |
 |---|---|
-| Size | 59 pt tall, 68.7 pt per item, 8 pt end padding (scaled 1.09x to 64 px tall) |
-| Material in dark mode | About 80% of #1C1C1E over the backdrop, only a light blur, a very faint rim line |
+| Size | 62 pt tall, 361 pt wide, 68.7 pt per item, 8 pt end padding (scaled 1.09x to 67.5 x 393 px) |
+| Material in dark mode | Black behind it shows as a grey of about 24/255, and 29% of anything brighter shows through (fitted: 72% of a 0.124 grey mixed in display space); only a light blur |
+| Edge light | A hairline on the outermost pixel that fades within about 2 pt, equally bright on the top and bottom edges, none on the round ends |
 | Rim | A band about 10 pt wide shows a mirrored copy of what lies just inside it |
 | Selected item | A darker 76 pt platter; icon and label in system blue |
-| Press | The whole bar swells (7 pt each side, 3 pt top and bottom); the platter becomes a clear lens of about 100 x 69 pt |
+| Press | The whole bar swells (7 pt each side, 3 pt top and bottom); the platter becomes a clear lens of about 97 x 73 pt |
 | Drag | The lens follows the pointer; only the part of an icon under the lens turns blue |
 | Lens | A soft pebble, taller than the bar. Its rim pulls the surroundings in, so under the lens the bar looks narrower: its edge steps inward right at the lens rim and runs straight across. The icon and label lie on the lens, a touch larger and never bent. Rainbow fringe on the rim only |
 | Pushed past an end | The lens hangs about 10 pt past the end of the bar, then squashes (about 92 x 78 pt) |
@@ -217,6 +226,9 @@ GPU time per frame from timestamp queries, average of 600 frames (`--bench`):
 | `--shader <file.hlsl>` | Load the glass shaders from a file (`lib/src/liquidglass_shaders.hlsl`) instead of the copy built into the library, for tuning without rebuilding. `--demo-shader` does the same for the demo's own shaders |
 | `--shot <file.png>` | Render without showing a window and save a picture. Combine with `--size WxH`, `--scale`, `--scroll`, `--lens <position>`, `--slens`, `--blob x,y`, `--panel 0/1`. With `--desktop` it composites over the real desktop |
 | `--plain` | Only the tab bar over the background at 1:1, for comparing against a reference image, e.g. `--plain --wall frame.png --size 1206x900 --scale 3` |
+| `--look 26` | Estimate of the iOS 26 look (no darkened edge, softer highlights, less frost); the default is iOS 27 |
+| `--refraction snell` | Physically based rim (`--ior`, `--thickness` in bezel widths) instead of the tuned profile |
+| `--tab-pos x,y[,w,h]`, `--no-tab-content` | Place and size the tab bar in pixels and leave out its icons, for comparisons with recordings |
 | `--bench <file.txt>` | Measure GPU and CPU time per frame and write the result to a file |
 | `--log`, `--ddalog`, `--exit-after <s>`, `--debug` | Diagnostics: frame statistics, per-frame capture metadata, quit after a delay, Direct3D debug layer |
 
@@ -229,7 +241,8 @@ GPU time per frame from timestamp queries, average of 600 frames (`--bench`):
 - With a video playing under the glass, desktop mode redraws every frame for as long as the video changes.
 - Desktop mode covers one monitor (the one under the pointer at start-up), does not support rotated
   displays, and DRM-protected content shows as black.
-- The tab bar was compared against the real thing in dark mode only. Light mode and the other pieces
+- The tab bar at rest is measured against the real thing in dark mode only ([numbers](docs/FIDELITY.md)); the
+  lens is compared by eye. Light mode and the other pieces
   (top bar, panel, round lens) are tuned by eye.
 - The tab icons are simple shapes drawn in code, not Apple's SF Symbols.
 - Apple has not published its shaders, so this cannot be pixel-identical.

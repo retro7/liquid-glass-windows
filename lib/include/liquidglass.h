@@ -49,6 +49,15 @@ struct Shape
     float dispersion = 0;               // added to Material::dispersion (rainbow along the rim)
 };
 
+// How the rim bends the backdrop.
+enum class Refraction : int
+{
+    Profile = 0, // tuned displacement: refraction * bezel * (1 - depth/bezel)^falloff. Matches the
+                 // reference recordings (a near 1:1 mirrored band along the rim)
+    Snell = 1    // physically based: a convex squircle rim of glass (index Material::ior) seen
+                 // straight on. Strongest right at the edge, gone within about half the bezel
+};
+
 // Settings shared by every shape in one Draw call.
 struct Material
 {
@@ -56,15 +65,37 @@ struct Material
     float falloff = 1.35f;              // how quickly the displacement fades from the rim inwards
     float dispersion = 0.03f;           // colour separation of the refraction
     float bezel = 11;                   // default rim width in pixels
-    float tint = 0.8f;                  // how much of the glass colour covers the backdrop, 0..0.94
+    float tint = 0.72f;                 // how much of the glass colour covers the backdrop, 0..0.94
     float saturation = 1.35f;           // saturation boost of what is seen through the glass
     float specular = 1;                 // strength of all highlights
     float shadow = 0.3f;                // drop shadow opacity
     float accent[4] = {0, 0.19f, 1, 0}; // linear RGB tint colour and how much of it to use (0..1)
     float ink[3] = {0, 0.194f, 1};      // linear RGB colour of the content mask drawn on a lens
-    float lightDir[2] = {-0.543f, -0.840f}; // direction the key light comes from (screen space, normalised)
+    float lightDir[2] = {0.f, -1.f};    // axis of the two opposite highlights (screen space, normalised)
     float pointer[2] = {-1e5f, -1e5f};  // pointer position in pixels, for Shape::press
+    // --- since 1.2.0 ---
+    Refraction refractionModel = Refraction::Profile; // applies to shapes with positive refraction;
+                                        // lenses (negative refraction) always use the Profile model
+    float ior = 1.5f;                   // Snell model: index of refraction
+    float thickness = 1.8f;             // Snell model: glass thickness at the rim, in bezel widths.
+                                        // Scaled by refraction / 2, so refraction = 2 is physical
+    float edgeDarkening = 0.08f;        // dark band just inside the rim that gives the edge its depth
+    float darkTint[3] = {0.124f, 0.124f, 0.132f};  // glass colour of dark glass (sRGB 0..1), mixed in by `tint`
+    float lightTint[3] = {0.970f, 0.970f, 0.980f}; // glass colour of light glass (sRGB 0..1)
 };
+
+// Material defaults for a version of Apple's design. Ios27 is what Material{} already is: tuned
+// against screen recordings of iOS 27 with the glass slider near "More Clear". Ios26 is an
+// ESTIMATE derived from what Apple says iOS 27 changed (WWDC26: more diffusion, a darkened edge,
+// brighter specular highlights); no iOS 26 recording was measured. For Ios26 also use about
+// 20 % less frost (Shape::frost and the frost given to PrepareBackdrop).
+enum class Look : int
+{
+    Ios27 = 0,
+    Ios26 = 1
+};
+Material MaterialFor(Look look);
+float FrostFor(Look look, float ios27Frost); // the frost to use for `look`, given the iOS 27 value
 
 enum class Layer
 {

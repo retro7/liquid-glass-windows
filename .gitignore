@@ -13,3 +13,6 @@ liquidglass_error.txt
 # .NET example output
 examples/**/bin/
 examples/**/obj/
+
+# your own recordings for tools/fidelity (never committed)
+reference/*.local.json

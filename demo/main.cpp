@@ -137,13 +137,13 @@ struct RectCB
 };
 
 struct Params { float refr, bezel, frost, disp, tint, accent; };
-// Tab bar proportions follow the iOS 26 tab bar (59 pt tall, 68.7 pt per item, 8 pt end
-// padding), scaled by 1.09 so the bar is 64 DIPs tall.
+// Tab bar proportions follow the iOS 27 tab bar (62 pt tall, 68.7 pt per item, 8 pt end padding),
+// scaled by 1.09 so the bar is 67.5 DIPs tall.
 static const int kTabN = 5;
-static const float kTabItem = 75, kTabPad = 9, kTabW = kTabN * kTabItem + 2 * kTabPad, kTabH = 64;
+static const float kTabItem = 75, kTabPad = 9, kTabW = kTabN * kTabItem + 2 * kTabPad, kTabH = 67.5f;
 static const wchar_t* kTabNames[kTabN] = {L"Regular", L"Clear", L"Tinted", L"Prism", L"Frosted"};
 static const Params kPresets[kTabN] = {
-    {1.00f, 11.f, 0.42f, 0.03f, 0.82f, 0.f}, // Regular: lightly blurred and well dimmed, like a system tab bar
+    {1.00f, 11.f, 0.32f, 0.03f, 0.72f, 0.f}, // Regular: fitted to iOS 27 recordings (glass slider near More Clear)
     {1.10f, 12.f, 0.00f, 0.04f, 0.20f, 0.f}, // Clear
     {1.00f, 11.f, 0.45f, 0.03f, 0.80f, 1.f}, // Tinted
     {1.40f, 18.f, 0.08f, 0.14f, 0.35f, 0.f}, // Prism
@@ -322,6 +322,13 @@ struct App
     float grabX = 0, grabY = 0, dragStartY = 0, scrollStart = 0;
     int sliderIdx = 0, pressedBtn = -1, hoverBtn = -1;
     bool forceLens = false, forceSLens = false;
+    int look = 0;                     // 0 = iOS 27 (measured), 1 = iOS 26 (estimate); V toggles
+    bool snell = false;               // Snell refraction model instead of the tuned profile; R toggles
+    float ior = 1.5f, thickness = 1.8f;
+    // tuning aids (command line): override the material without rebuilding; < 0 = keep
+    float falloff = 1.35f, edgeOverride = -1, specOverride = -1, satOverride = -1, barRim = 0.10f, darkTintOverride = -1;
+    bool tabContent = true;           // --no-tab-content: bare glass, for comparisons with recordings
+    float tabPosX = -1, tabPosY = -1, tabSizeW = 0, tabSizeH = 0; // --tab-pos x,y[,w,h]: tab bar in pixels (comparisons)
 
     // frame bookkeeping
     bool uiDirty = true, maskDirty = true, idleShown = false, inSizeMove = false;
@@ -1109,6 +1116,11 @@ static void Layout()
     float x0 = floorf(s.x + (s.w - total) * 0.5f);
     float by = s.y + s.h - 26 - kTabH;
     g.rTab = {x0, by, kTabW, kTabH};
+    if (g.tabPosX >= 0)
+    {
+        float w = g.tabSizeW > 0 ? g.tabSizeW / g.scale : kTabW, h = g.tabSizeH > 0 ? g.tabSizeH / g.scale : kTabH;
+        g.rTab = {g.tabPosX / g.scale - w * 0.5f, g.tabPosY / g.scale - h * 0.5f, w, h};
+    }
     g.rPlay = {x0 + kTabW + gap, by, 64, 64};
     g.rCard = {s.x + s.w - 20 - 300, s.y + 132, 300, 346};
     if (!g.blobPlaced)
@@ -1215,7 +1227,7 @@ static void UpdateTitle()
 {
     if (g.overlay) return;
     std::wstring title = L"Liquid Glass — " + g.adapterName +
-                         L" — drag the lens · scroll · Space pause · D appearance · B background · G switch GPU · H panel · O desktop mode · 1-5 presets";
+                         L" — drag the lens · scroll · Space pause · D appearance · B background · G switch GPU · H panel · O desktop mode · 1-5 presets · V iOS 26/27 look · R refraction model";
     SetWindowTextW(g.hwnd, title.c_str());
 }
 
@@ -1358,7 +1370,8 @@ static void DrawTabIcon(int i, float cx, float cy, float r, D2D1_COLOR_F c)
     }
 }
 
-static const float kTabIconY = 23, kTabIconR = 14, kTabLabelY = 40;
+// measured: icon centre 23.8 pt and label centre 45.3 pt below the top of a 62 pt bar
+static const float kTabIconY = 26, kTabIconR = 14, kTabLabelY = 41.5f;
 
 // A little chip, for the GPU switch.
 static void DrawChipIcon(float cx, float cy, float r, D2D1_COLOR_F c)
@@ -1398,6 +1411,8 @@ static void DrawUI()
         swprintf(hud, 160, L"idle  ·  no redraw  ·  %ls", ShortGpuName().c_str());
     else
         swprintf(hud, 160, L"%.0f fps  ·  %.2f ms  ·  %ls", g.fps, g.gpuMs, ShortGpuName().c_str());
+    if (g.look == 1 || g.snell)
+        wcscat_s(hud, 160, g.look == 1 && g.snell ? L"  ·  iOS 26 · Snell" : g.look == 1 ? L"  ·  iOS 26 look" : L"  ·  Snell");
     Text(hud, g.fHud.Get(), g.rHud.x, g.rHud.y, g.rHud.w, g.rHud.h, Ink(ElHud, 0.95f));
 
     // top buttons
@@ -1435,14 +1450,14 @@ static void DrawUI()
     // colour. While the lens is up, the platter is gone and the lens does the colouring.
     float amt = clampv(g.lensAmt.x, 0.f, 1.f);
     float tp = clampv(g.pol[ElTab].x * 0.5f + 0.5f, 0.f, 1.f);
-    FillRR(g.lensX.x - 41.5f, g.rTab.y + 3, 83, g.rTab.h - 6, (g.rTab.h - 6) * 0.5f, D2D1::ColorF(0, 0, 0, lerpf(0.08f, 0.42f, tp) * (1 - amt)));
+    if (g.tabContent) FillRR(g.lensX.x - 41.5f, g.rTab.y + 3, 83, g.rTab.h - 6, (g.rTab.h - 6) * 0.5f, D2D1::ColorF(0, 0, 0, lerpf(0.08f, 0.42f, tp) * (1 - amt)));
     D2D1_COLOR_F idle = Ink(ElTab, lerpf(0.60f, 0.50f, tp)), blue = Accent(ElTab);
     {
         // on accent-tinted glass the selected item is white, as blue on blue would vanish
         float ac = clampv(g.cur.accent, 0.f, 1.f);
         blue.r = lerpf(blue.r, 1.f, ac); blue.g = lerpf(blue.g, 1.f, ac); blue.b = lerpf(blue.b, 1.f, ac);
     }
-    for (int i = 0; i < kTabN; i++)
+    for (int i = 0; i < (g.tabContent ? kTabN : 0); i++)
     {
         float cx = TabX(i);
         float sel = (1 - amt) * clampv(1.3f - fabsf(g.lensX.x - cx) / (kTabItem * 0.5f), 0.f, 1.f);
@@ -1502,7 +1517,7 @@ static void DrawUI()
     dc->SetTarget(g.uiSelBmp.Get());
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-    for (int i = 0; i < kTabN; i++)
+    for (int i = 0; i < (g.tabContent ? kTabN : 0); i++)
     {
         DrawTabIcon(i, TabX(i), g.rTab.y + kTabIconY, kTabIconR, D2D1::ColorF(1, 1, 1, 1));
         Text(kTabNames[i], g.fTab.Get(), TabX(i) - kTabItem * 0.5f, g.rTab.y + kTabLabelY, kTabItem, 16, D2D1::ColorF(1, 1, 1, 1));
@@ -1645,35 +1660,47 @@ static lg::Shape ToLg(const Shape& sh)
 
 static lg::Material GlassMaterial()
 {
-    lg::Material m;
+    lg::Material m = lg::MaterialFor(g.look == 1 ? lg::Look::Ios26 : lg::Look::Ios27);
+    m.refractionModel = g.snell ? lg::Refraction::Snell : lg::Refraction::Profile;
+    m.ior = g.ior;
+    m.thickness = g.thickness;
     m.refraction = 2.0f * g.cur.refr;
-    m.falloff = 1.35f;
+    m.falloff = g.falloff;
     m.dispersion = g.cur.disp;
     m.bezel = g.cur.bezel * g.scale;
     m.tint = g.cur.tint;
-    m.saturation = 1.35f;
-    m.specular = 1.0f;
+    m.saturation = g.satOverride >= 0 ? g.satOverride : 1.35f;
+    if (g.edgeOverride >= 0) m.edgeDarkening = g.edgeOverride;
+    if (g.specOverride >= 0) m.specular = g.specOverride;
+    if (g.darkTintOverride >= 0) { m.darkTint[0] = m.darkTint[1] = g.darkTintOverride; m.darkTint[2] = g.darkTintOverride + 0.008f; }
     m.shadow = 0.30f;
     m.accent[0] = 0.0f; m.accent[1] = 0.19f; m.accent[2] = 1.0f; m.accent[3] = clampv(g.cur.accent, 0.f, 1.f);
     // ink for icons seen through a lens (linear): #0A84FF on dark glass, #007AFF on light, white on tinted glass
     float tp = clampv(g.pol[ElTab].x * 0.5f + 0.5f, 0.f, 1.f), ac = clampv(g.cur.accent, 0.f, 1.f);
     m.ink[0] = lerpf(lerpf(0.0f, 0.0030f, tp), 1.f, ac); m.ink[1] = lerpf(lerpf(0.194f, 0.231f, tp), 1.f, ac); m.ink[2] = 1.0f;
-    // key light from the top-left; it swings a little with the pointer, like tilting a phone
-    float lx = -0.55f + g.lx * 0.9f, ly = -0.85f + g.ly * 0.35f, ll = sqrtf(lx * lx + ly * ly);
+    // highlights on the top and bottom edges, as measured; they swing a little with the pointer,
+    // like tilting a phone
+    float lx = g.lx * 0.9f, ly = -0.85f + g.ly * 0.35f, ll = sqrtf(lx * lx + ly * ly);
     m.lightDir[0] = lx / ll; m.lightDir[1] = ly / ll;
     m.pointer[0] = g.mx * g.scale; m.pointer[1] = g.my * g.scale;
     return m;
 }
+// The frost of the current preset, adjusted for the selected look (iOS 26 diffuses less).
+static float LookFrost()
+{
+    return lg::FrostFor(g.look == 1 ? lg::Look::Ios26 : lg::Look::Ios27, clampv(g.cur.frost, 0.f, 1.f));
+}
+
 static void BuildBaseShapes(std::vector<Shape>& out)
 {
-    const float frost = clampv(g.cur.frost, 0.f, 1.f);
+    const float frost = LookFrost();
     auto add = [&](const RectF& r, float radius, float n, float k, float fr, float tint, float press, float growX, float growY, float pol)
     {
         Shape s{};
         s.cx = r.cx(); s.cy = r.cy(); s.hx = r.w * 0.5f + growX * press; s.hy = r.h * 0.5f + growY * press;
         s.radius = radius + growY * press; s.n = n; s.k = k;
         s.frost = fr; s.tint = tint; s.refr = 1; s.lens = 0; s.press = press;
-        s.bezelMul = 1; s.pol = pol; s.rim = 0.10f; // the edge light on system chrome is barely there
+        s.bezelMul = 1; s.pol = pol; s.rim = g.barRim; // the edge light on system chrome is faint
         out.push_back(s);
     };
     // static chrome: tiny k so neighbours stay separate
@@ -1827,7 +1854,7 @@ static void Render()
 
     // 2. blur chain (library); the luminance probe reads its deepest level
     {
-        HRESULT hr = g.glass.PrepareBackdrop(c, g.scene.srv.Get(), g.vw, g.vh, g.cur.frost, s);
+        HRESULT hr = g.glass.PrepareBackdrop(c, g.scene.srv.Get(), g.vw, g.vh, LookFrost(), s);
         if (FAILED(hr)) Fail("lg::Renderer::PrepareBackdrop", hr, g.glass.LastError());
     }
     ProbePoll();
@@ -1858,7 +1885,7 @@ static void Render()
         //  - at either end it hangs over the bar's end by about 10 pt before it starts to
         //    squash (narrower and taller, like a drop).
         float a = clampv(tabA, 0.f, 1.f);
-        float hx = lerpf(41.5f, 53.f, a), hy = lerpf(29.f, 40.f, a), cx = g.lensX.x;
+        float hx = lerpf(41.5f, 53.f, a), hy = lerpf((kTabH - 6) * 0.5f, 40.f, a), cx = g.lensX.x;
         float st = clampv(fabsf(g.lensX.v) / 3200.f, 0.f, 0.22f);
         hx *= 1 + st;
         hy *= 1 - 0.5f * st;
@@ -2369,6 +2396,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case 'H': DoAct(ActPanel); break;
         case 'G': if (!g.overlay) DoAct(ActGpu); break;
         case 'O': DoAct(g.overlay ? ActWindow : ActDesktop); break;
+        case 'V': g.look = 1 - g.look; Invalidate(); break;
+        case 'R': g.snell = !g.snell; Invalidate(); break;
         case '1': case '2': case '3': case '4': case '5':
             ApplyPreset((int)wp - '1');
             g.lensX.target = TabX(g.tabSel);
@@ -2398,6 +2427,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     // command line (mostly for automated screenshots / benchmarks)
     std::wstring shotPath, benchPath, shaderPath, wallPath, logPath;
     int reqW = 0, reqH = 0, frames = 120, optTab = -1, optSlens = -1;
+    Params optGlass{};
+    bool haveGlass = false;
     bool debug = false, optBlob = false, noExclude = false, noRender = false;
     int switchGpuAt = -1, switchGpuEvery = 0; // test aids: switch GPU at / every N frames of an offscreen run
     float optLift = 1;
@@ -2428,6 +2459,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         else if (a == L"--desktop") g.overlay = true;
         else if (a == L"--no-exclude") noExclude = true;
         else if (a == L"--plain") g.plain = true;
+        else if (a == L"--look") g.look = _wtoi(next()) == 26 ? 1 : 0;           // 26 or 27
+        else if (a == L"--refraction") g.snell = std::wstring(next()) == L"snell"; // profile or snell
+        else if (a == L"--ior") g.ior = (float)_wtof(next());
+        else if (a == L"--thickness") g.thickness = (float)_wtof(next());
+        else if (a == L"--no-tab-content") g.tabContent = false;
+        else if (a == L"--tab-pos") swscanf(next(), L"%f,%f,%f,%f", &g.tabPosX, &g.tabPosY, &g.tabSizeW, &g.tabSizeH); // centre[, size], pixels
         else if (a == L"--norender") noRender = true;
         else if (a == L"--exit-after") exitAfter = (float)_wtof(next());
         else if (a == L"--bg") g.bgMode = _wtoi(next());
@@ -2435,6 +2472,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         else if (a == L"--dark") g.appearance = _wtoi(next()) != 0 ? 1 : 2;
         else if (a == L"--panel") g.panelOn = _wtoi(next()) != 0;
         else if (a == L"--tab") optTab = _wtoi(next());
+        else if (a == L"--glass") // refraction,bezel,frost,dispersion,tint: replaces the preset's values
+            haveGlass = swscanf(next(), L"%f,%f,%f,%f,%f", &optGlass.refr, &optGlass.bezel, &optGlass.frost, &optGlass.disp, &optGlass.tint) == 5;
+        else if (a == L"--falloff") g.falloff = (float)_wtof(next());
+        else if (a == L"--edge") g.edgeOverride = (float)_wtof(next());
+        else if (a == L"--specular") g.specOverride = (float)_wtof(next());
+        else if (a == L"--saturation") g.satOverride = (float)_wtof(next());
+        else if (a == L"--bar-rim") g.barRim = (float)_wtof(next());
+        else if (a == L"--dark-tint") g.darkTintOverride = (float)_wtof(next()); // grey level of dark glass, sRGB 0..1
         else if (a == L"--scroll") optScroll = (float)_wtof(next());
         else if (a == L"--lens") optLens = (float)_wtof(next());
         else if (a == L"--lens-lift") optLift = (float)_wtof(next()); // 0..1, how far the lens is lifted
@@ -2536,6 +2581,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         ApplyPreset(optTab);
         g.cur = g.tgt;
         g.lensX.snap(TabX(g.tabSel));
+    }
+    if (haveGlass)
+    {
+        optGlass.accent = g.tgt.accent;
+        g.tgt = g.cur = optGlass;
     }
     if (optScroll >= 0) g.scrollPos = g.scrollTarget = optScroll;
     if (optBlob) { g.blobX.snap(blobAtX); g.blobY.snap(blobAtY); }

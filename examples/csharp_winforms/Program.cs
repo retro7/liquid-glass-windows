@@ -242,7 +242,6 @@ sealed class GlassForm : Form
         }
 
         var material = Material.Default;
-        material.Tint = 0.8f;
         material.Bezel = 11 * s;
         material.PointerX = _mouse.X;
         material.PointerY = _mouse.Y;

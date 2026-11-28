@@ -49,11 +49,38 @@ namespace LiquidGlass
         public float InkR, InkG, InkB;                         // linear RGB of the overlay seen through a lens
         public float LightX, LightY;                           // direction of the key light
         public float PointerX, PointerY;                       // pointer position, for Shape.Press
+        // since 1.2.0
+        public RefractionModel Refraction_Model;               // Profile (default) or Snell
+        public float Ior;                                      // Snell: index of refraction (1.5)
+        public float Thickness;                                // Snell: glass thickness at the rim, in bezel widths
+        public float EdgeDarkening;                            // dark band just inside the rim
+        public float DarkTintR, DarkTintG, DarkTintB;          // glass colour of dark glass, sRGB 0..1
+        public float LightTintR, LightTintG, LightTintB;       // glass colour of light glass, sRGB 0..1
 
         public static Material Default
         {
             get { Native.lg_material_init(out Material m); return m; }
         }
+
+        /// <summary>Defaults for a version of Apple's design. <paramref name="frostFactor"/> is what to
+        /// multiply frost values tuned for iOS 27 by. Ios26 is an estimate.</summary>
+        public static Material ForLook(Look look, out float frostFactor)
+        {
+            frostFactor = Native.lg_material_init_look(out Material m, (int)look);
+            return m;
+        }
+    }
+
+    public enum RefractionModel : int
+    {
+        Profile = 0,  // tuned to the reference recordings
+        Snell = 1,    // physically based convex rim
+    }
+
+    public enum Look : int
+    {
+        Ios27 = 0,    // measured from iOS 27 recordings (glass slider near More Clear)
+        Ios26 = 1,    // estimate
     }
 
     [Flags]
@@ -114,6 +141,7 @@ namespace LiquidGlass
         [DllImport(Dll)] public static extern IntPtr lg_last_error();
         [DllImport(Dll)] public static extern void lg_shape_init(out Shape shape);
         [DllImport(Dll)] public static extern void lg_material_init(out Material material);
+        [DllImport(Dll)] public static extern float lg_material_init_look(out Material material, int look);
         [DllImport(Dll)] public static extern IntPtr lg_host_create(IntPtr hwnd, uint flags);
         [DllImport(Dll)] public static extern void lg_host_destroy(IntPtr host);
         [DllImport(Dll)] public static extern IntPtr lg_host_adapter_name(IntPtr host);

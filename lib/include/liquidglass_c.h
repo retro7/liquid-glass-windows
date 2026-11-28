@@ -67,7 +67,26 @@ typedef struct lg_material
     float ink[3];                 /* linear RGB colour of the overlay seen through a lens */
     float light_dir[2];           /* normalised direction of the key light */
     float pointer[2];             /* pointer position, for lg_shape.press */
+    /* since 1.2.0 */
+    int32_t refraction_model;     /* LG_REFRACTION_PROFILE (default) or LG_REFRACTION_SNELL */
+    float ior;                    /* Snell model: index of refraction (1.5) */
+    float thickness;              /* Snell model: glass thickness at the rim in bezel widths (1.8) */
+    float edge_darkening;         /* dark band inside the rim (0.08) */
+    float dark_tint[3];           /* glass colour of dark glass, sRGB 0..1 */
+    float light_tint[3];          /* glass colour of light glass, sRGB 0..1 */
 } lg_material;
+
+enum
+{
+    LG_REFRACTION_PROFILE = 0,    /* tuned displacement profile, matches the reference recordings */
+    LG_REFRACTION_SNELL = 1       /* physically based convex rim (lenses keep the profile model) */
+};
+
+enum
+{
+    LG_LOOK_IOS27 = 0,            /* the defaults: tuned against iOS 27 recordings, slider near More Clear */
+    LG_LOOK_IOS26 = 1             /* an estimate of iOS 26 (no darkened edge, softer highlights) */
+};
 
 enum
 {
@@ -103,6 +122,8 @@ LG_API const char* lg_last_error(void); /* last error on the calling thread, UTF
 
 LG_API void lg_shape_init(lg_shape* shape);
 LG_API void lg_material_init(lg_material* material);
+/* Defaults for an LG_LOOK_*; returns the factor to apply to frost values tuned for iOS 27. */
+LG_API float lg_material_init_look(lg_material* material, int32_t look);
 LG_API void lg_draw_params_init(lg_draw_params* params);
 
 /* ---------------------------------------------------------------- window host */

@@ -15,6 +15,10 @@ cbuffer Frame : register(b0)
     float4 fMaterial;  // tint amount, saturation, specular, shadow
     float4 fAccent;    // accent rgb (linear), accent amount
     float4 fInk;       // ink rgb (linear) for the overlay mask under a lens, _
+    float4 fModel;     // refraction model (0 profile, 1 Snell), index of refraction, Snell thickness in
+                       // bezel widths, edge darkening
+    float4 fDarkTint;  // glass colour of dark glass (sRGB), _
+    float4 fLightTint; // glass colour of light glass (sRGB), _
 };
 
 Texture2D tex0 : register(t0); // backdrop
@@ -177,6 +181,22 @@ float Field(float2 p, out float2 g, out float4 m, out float4 mc, out float2 lens
     return d;
 }
 
+// Snell model: the rim is a convex squircle of glass, as high as it is wide, on top of a slab
+// fModel.z bezel widths thick, seen straight on. A ray entering the curved top bends towards
+// the normal and travels inward on its way down to the backdrop. Returns that inward offset in
+// pixels for a point `t` pixels in from the edge of a rim `w` pixels wide.
+float SnellOffset(float t, float w)
+{
+    float x = saturate(t / w);              // 0 at the edge, 1 where the flat top begins
+    float a = 1.0 - x;
+    float q = max(1.0 - a * a * a * a, 1e-6);
+    float h = pow(q, 0.25);                 // height of the rim, in bezel widths
+    float slope = a * a * a * pow(q, -0.75); // its slope (the rim is as high as it is wide)
+    float ti = atan(slope);                 // angle of incidence
+    float tt = asin(sin(ti) / fModel.y);    // angle of refraction
+    return (fModel.z + h) * w * tan(ti - tt);
+}
+
 float Hash(float2 p)
 {
     float3 p3 = frac(float3(p.xyx) * 0.1031);
@@ -220,12 +240,14 @@ GlassOut Glass(float4 sp)
         // The sample point is pushed inward along the edge normal. The push is largest at the
         // rim and fades to nothing one bezel-width in, so with a strength near 2 the rim band
         // shows a mirror image of what lies just inside it. That flipped band is the signature
-        // of the real material (seen along the edges of an iOS 26 tab bar). A negative strength
+        // of the real material (seen along the edges of the iOS 26 and 27 tab bars). A negative strength
         // pushes outward instead: the rim then pulls the surroundings in, as a lifted lens does.
         float t = max(-d, 0);
         float w = max(mc.x, 1.0);
         float u = 1.0 - saturate(t / w);
         float mag = fOptics.x * m.z * w * pow(u, fOptics.y);
+        if (fModel.x > 0.5 && m.z > 0)
+            mag = 0.5 * fOptics.x * m.z * SnellOffset(t, w);
         // A lens (negative strength) leaves its very edge where it is: the bend peaks a little
         // way in and the magnification only builds up across the rim. An outline that passes
         // under the lens therefore stays joined to itself at the rim and steps inward over a
@@ -295,25 +317,28 @@ GlassOut Glass(float4 sp)
         float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
         col = max(lerp(lum.xxx, col, lerp(1.0, fMaterial.y, saturate(m.y + 0.35))), 0);
         // The tint is mixed in display (gamma) space, like a translucent layer in a UI
-        // compositor. Measured from an iOS 26 tab bar in dark mode: about 78% of #1C1C1E.
-        float3 tintCol = lerp(float3(0.97, 0.97, 0.98), float3(0.110, 0.110, 0.118), pol);
+        // compositor. Fitted to an iOS 27 tab bar in dark mode (glass slider near More Clear): 72% of a grey of 0.124.
+        float3 tintCol = lerp(fLightTint.rgb, fDarkTint.rgb, pol);
         tintCol = lerp(tintCol, ToSrgb(fAccent.rgb), fAccent.a);
         // a touch more over backdrops that would fight the labels
         float need = lerp(smoothstep(0.70, 0.08, lum), smoothstep(0.12, 0.80, lum), pol);
         float amt = fMaterial.x * m.y * lerp(0.85, 1.0, pol) * (1.0 + 0.12 * need);
         col = ToLinear(lerp(ToSrgb(col), tintCol, min(amt, 0.94)));
 
-        // ---- lighting: thin rim all the way round, brighter where it faces the light ----
+        // ---- lighting ----
+        // Measured on the real tab bar: a hairline on the outermost pixel that fades within about
+        // 2 pt, equally bright on the sides facing towards and away from the light (two highlights
+        // at opposite angles), nothing where the edge runs along the light; a faint sheen inside.
         float2 L = fPointer.zw;
         float nd = dot(g, L);
-        float dirT = pow(abs(nd), 2.5) * (nd > 0 ? 1.0 : 0.6);
-        float rim = saturate(1.0 - abs(t - 0.8 * dpi) / (1.0 * dpi));
+        float dirT = pow(abs(nd), 2.5);
+        float rim = exp(-t / (0.7 * dpi));
         float sheen = u * u * u;
         float spec = fMaterial.z * mc.z;
-        col += spec * rim * (0.20 + 0.70 * dirT);
-        col += spec * sheen * (0.05 + 0.14 * dirT);
+        col += spec * rim * (0.02 + 0.60 * dirT);
+        col += spec * sheen * (0.015 + 0.042 * dirT);
         // faint dark band just inside the rim gives the edge its thickness
-        col *= 1.0 - 0.08 * spec * saturate(1.0 - abs(t - 3.0 * dpi) / (2.5 * dpi)) * (1.0 - dirT);
+        col *= 1.0 - fModel.w * spec * saturate(1.0 - abs(t - 3.0 * dpi) / (2.5 * dpi)) * (1.0 - dirT);
         // a lens on light glass has no rim light to show its outline (white on white), so it
         // gets a hairline of shade instead, as the real one does
         if (cInfo.z > 0.5)

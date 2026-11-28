@@ -27,6 +27,9 @@ static_assert(sizeof(lg_shape) == sizeof(lg::Shape), "lg_shape layout");
 static_assert(offsetof(lg_shape, dispersion) == offsetof(lg::Shape, dispersion), "lg_shape layout");
 static_assert(sizeof(lg_material) == sizeof(lg::Material), "lg_material layout");
 static_assert(offsetof(lg_material, pointer) == offsetof(lg::Material, pointer), "lg_material layout");
+static_assert(offsetof(lg_material, edge_darkening) == offsetof(lg::Material, edgeDarkening), "lg_material layout");
+static_assert(offsetof(lg_material, light_tint) == offsetof(lg::Material, lightTint), "lg_material layout");
+static_assert(sizeof(lg::Refraction) == sizeof(int32_t), "lg_material layout");
 static_assert(sizeof(lg_rect) == sizeof(lg::Rect), "lg_rect layout");
 
 namespace
@@ -157,6 +160,13 @@ LG_API void lg_material_init(lg_material* m)
 {
     if (m) new (m) lg::Material{};
 }
+LG_API float lg_material_init_look(lg_material* m, int32_t look)
+{
+    const lg::Look l = look == LG_LOOK_IOS26 ? lg::Look::Ios26 : lg::Look::Ios27;
+    if (m) new (m) lg::Material(lg::MaterialFor(l));
+    return lg::FrostFor(l, 1.0f);
+}
+
 LG_API void lg_draw_params_init(lg_draw_params* p)
 {
     if (!p) return;
