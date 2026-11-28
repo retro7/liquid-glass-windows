@@ -1,0 +1,53 @@
+name: Doesn't look like the original / หน้าตาไม่เหมือนของจริง
+description: A part of the glass looks or moves differently from Liquid Glass on an Apple device.
+labels: ["fidelity"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Side-by-side comparisons are the most useful reports this project gets. A screen recording from an
+        iPhone, iPad or Mac plus a screenshot of the same thing here is ideal. Circling the difference helps.
+        ภาพเทียบของจริงกับของในโปรแกรม (วงจุดที่ต่างไว้) ช่วยได้มากที่สุด
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part? / ส่วนไหน
+      options:
+        - Bottom tab bar
+        - Tab bar selection lens (press / drag / release)
+        - Round lens
+        - Top button bar
+        - Glass material panel
+        - Light / dark appearance
+        - Animation or timing
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: What is different? / ต่างกันอย่างไร
+      description: Shape, size, colour, blur, rim, refraction, rainbow, motion...
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference from an Apple device / ภาพอ้างอิงจากอุปกรณ์ Apple
+      description: Drag pictures or a short recording here. Please avoid personal information in them.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device, OS version and app / อุปกรณ์ เวอร์ชัน OS และแอป
+      placeholder: "iPhone 16, iOS 26.1, App Store, dark mode"
+    validations:
+      required: true
+  - type: textarea
+    id: ours
+    attributes:
+      label: The same thing here / ภาพเดียวกันในโปรแกรมนี้
+      description: |
+        A screenshot from this program. `--shot` helps hold a state still, e.g.
+        `LiquidGlass.exe --shot ours.png --appearance 1 --lens 2 --bg 1`.

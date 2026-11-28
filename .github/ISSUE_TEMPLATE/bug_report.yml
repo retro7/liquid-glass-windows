@@ -1,0 +1,74 @@
+name: Bug report / รายงานปัญหา
+description: Something crashes, renders wrong or runs slowly.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! English or Thai is fine. / เขียนภาษาไทยหรืออังกฤษก็ได้
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / เกิดอะไรขึ้น
+      description: What did you expect, and what did you see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / ขั้นตอนที่ทำให้เกิด
+      placeholder: |
+        1. Start LiquidGlass.exe
+        2. Press the chip button
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode / โหมด
+      options:
+        - Window mode
+        - Desktop mode (--desktop)
+        - Both
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / เวอร์ชัน
+      description: Release tag (for example v1.0.0) or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version / เวอร์ชัน Windows
+      description: Run `winver`. For example "Windows 11 24H2, build 26100".
+    validations:
+      required: true
+  - type: textarea
+    id: gpu
+    attributes:
+      label: GPU(s) and display / การ์ดจอและหน้าจอ
+      description: |
+        Every GPU in the machine, which one the program used (it is shown in the top-left pill and the title bar),
+        and the display resolution, refresh rate and scaling.
+      placeholder: "NVIDIA RTX 3060 Laptop + Intel Iris Xe, used RTX 3060, 1920x1080 165 Hz 100%"
+    validations:
+      required: true
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots or recording / ภาพหน้าจอหรือวิดีโอ
+      description: |
+        Drag files here. Desktop mode does not appear in normal screenshots; use
+        `LiquidGlass.exe --desktop --shot shot.png` for a picture of it.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or logs / ข้อความผิดพลาด
+      description: |
+        Any message box text. For rendering problems, a run with `--debug` writes Direct3D messages next to
+        the picture, e.g. `LiquidGlass.exe --shot s.png --debug` creates `s.png.d3d.txt`.
+      render: text

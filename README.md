@@ -167,6 +167,10 @@ GPU time per frame from timestamp queries, average of 600 frames (`--bench`):
 - Liquid Glass is a design by Apple. This is an independent recreation for learning, not affiliated with
   or endorsed by Apple.
 
+## Contributing
+
+Bug reports, comparisons against real Apple devices, performance numbers from other GPUs and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and report, and [Discussions](../../discussions) for questions.
+
 ## License
 
 [MIT](LICENSE)

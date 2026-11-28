@@ -1,0 +1,26 @@
+name: Feature request / ขอฟีเจอร์
+description: An idea for something new.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like? / อยากได้อะไร
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is it useful? / มีประโยชน์อย่างไร
+      description: What would you use it for?
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference / ตัวอย่างอ้างอิง
+      description: Pictures or links showing how it looks or works elsewhere, if any.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing / การช่วยพัฒนา
+      options:
+        - label: I would like to work on this myself / อยากลองทำเอง

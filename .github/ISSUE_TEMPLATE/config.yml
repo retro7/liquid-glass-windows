@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and general discussion / ถามตอบทั่วไป
+    url: https://github.com/retro7/liquid-glass-windows/discussions
+    about: How do I..., show what you made, ideas you are not sure about yet.
