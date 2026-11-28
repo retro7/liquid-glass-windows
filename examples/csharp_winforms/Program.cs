@@ -225,14 +225,17 @@ sealed class GlassForm : Form
         Shape[]? lenses = null;
         if (_lensAmount > 0.01f)
         {
-            // the selection lifts off as a clear lens: taller than the bar, magnifies its
-            // middle, and its rim pulls the surroundings in (negative refraction)
+            // the selection lifts off as a clear lens, taller than the bar. Its rim pulls the
+            // surroundings in (negative refraction), so the bar looks narrower under it. The
+            // labels are not bent: the host draws the overlay on the lens, a touch larger, in
+            // the ink colour
             float a = _lensAmount;
-            var lens = Shape.Capsule(_lensX, bar.Y + bar.Height / 2, (83 + 26 * a) * s, (58 + 17 * a) * s);
+            var lens = Shape.Capsule(_lensX, bar.Y + bar.Height / 2, (83 + 23 * a) * s, (58 + 22 * a) * s);
+            lens.CornerExponent = 2 + 0.5f * a;   // a soft pebble rather than a capsule
             lens.Tint = 0;
-            lens.Refraction = -0.25f * a;
-            lens.Magnify = 0.2f * a;
-            lens.Bezel = 10 * s;          // thin rim: the label inside is magnified, not bent
+            lens.Refraction = -0.15f * a;
+            lens.Magnify = 0.07f * a;
+            lens.Bezel = 26 * s;
             lens.Rim = 0.1f;
             lens.Dispersion = 0.32f;
             lenses = new[] { lens };

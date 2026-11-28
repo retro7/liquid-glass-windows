@@ -19,7 +19,7 @@ cbuffer Frame : register(b0)
 
 Texture2D tex0 : register(t0); // backdrop
 Texture2D tex1 : register(t1); // frosted backdrop
-Texture2D tex2 : register(t2); // overlay (base layer) or ink mask (lens layer)
+Texture2D tex2 : register(t2); // overlay (base layer) or content mask (lens layer)
 Texture2D tex3 : register(t3); // lightly blurred backdrop
 SamplerState sLin : register(s0);
 
@@ -184,7 +184,16 @@ float Hash(float2 p)
     return frac((p3.x + p3.y) * p3.z);
 }
 
-float4 PS_Glass(float4 sp : SV_Position) : SV_Target
+// c1 is the same glass without the overlay, which is what a lens drawn afterwards should
+// refract (the labels are then drawn on the lens, not bent by it). PS_Glass2 writes it to a
+// second render target; PS_Glass drops it.
+struct GlassOut
+{
+    float4 c0 : SV_Target0;
+    float4 c1 : SV_Target1;
+};
+
+GlassOut Glass(float4 sp)
 {
     float2 p = sp.xy;
     float dpi = fScale.x;
@@ -203,7 +212,7 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
     float shadowA = fMaterial.w * (sh * sh + 0.45 * exp(-max(d, 0) / (3.5 * dpi)));
 
     float cov = saturate(0.5 - d);
-    float3 col = 0;
+    float3 col = 0, plain = 0;
 
     if (cov > 0)
     {
@@ -217,15 +226,24 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
         float w = max(mc.x, 1.0);
         float u = 1.0 - saturate(t / w);
         float mag = fOptics.x * m.z * w * pow(u, fOptics.y);
+        // A lens (negative strength) leaves its very edge where it is: the bend peaks a little
+        // way in and the magnification only builds up across the rim. An outline that passes
+        // under the lens therefore stays joined to itself at the rim and steps inward over a
+        // short distance, instead of breaking at the edge.
+        float2 loContent = lo;
+        if (m.z < 0)
+        {
+            mag *= smoothstep(0.0, 0.3 * w, t);
+            lo *= smoothstep(0.0, w, t);
+        }
         float dsp = fOptics.w + mc.w;
         float2 inward = -g;
         if (cInfo.z > 0.5)
         {
             // Lens layer: nothing is blurred, but the colours are spread over a short spectrum
             // (eight samples from the red end to the blue end) so the fringe along the rim is
-            // a soft rainbow instead of three hard copies. The same samples read the overlay
-            // mask, and whatever the lens covers takes the ink colour.
-            float3 acc = 0, wsum = 0, ink = 0;
+            // a soft rainbow instead of three hard copies.
+            float3 acc = 0, wsum = 0;
             for (int i = 0; i < 8; i++)
             {
                 float s = (i + 0.5) / 8.0;
@@ -234,10 +252,12 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
                 // the rim, so the fringe sits on the edge and the middle stays clean
                 float2 uv = (p + (lo + inward * mag) * (1.0 + dsp * u * u * (2.0 * s - 1.0))) * fView.zw;
                 acc += tex0.SampleLevel(sLin, uv, 0).rgb * wgt;
-                ink += tex2.SampleLevel(sLin, uv, 0).a * wgt;
                 wsum += wgt;
             }
-            col = lerp(acc / wsum, fInk.rgb, ink / wsum);
+            // The content mask (icons, labels) lies on the lens rather than behind it: it is
+            // magnified with the middle but never bent by the rim, and takes the ink colour.
+            float content = tex2.SampleLevel(sLin, (p + loContent) * fView.zw, 0).a;
+            col = lerp(acc / wsum, fInk.rgb, content);
         }
         else
         {
@@ -294,6 +314,10 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
         col += spec * sheen * (0.05 + 0.14 * dirT);
         // faint dark band just inside the rim gives the edge its thickness
         col *= 1.0 - 0.08 * spec * saturate(1.0 - abs(t - 3.0 * dpi) / (2.5 * dpi)) * (1.0 - dirT);
+        // a lens on light glass has no rim light to show its outline (white on white), so it
+        // gets a hairline of shade instead, as the real one does
+        if (cInfo.z > 0.5)
+            col *= 1.0 - 0.30 * (1.0 - pol) * saturate(1.0 - abs(t - 0.75 * dpi) / (0.9 * dpi));
 
         // ---- touch glow ----
         float2 dp = (p - fPointer.xy) / (110.0 * dpi);
@@ -303,18 +327,36 @@ float4 PS_Glass(float4 sp : SV_Position) : SV_Target
         // Composited in display space like Direct2D would, and dithered there too: one
         // 8-bit step of noise in linear light would show as grain on dark glass.
         float3 disp8 = ToSrgb(col);
+        float dither = (Hash(p) - 0.5) / 255.0;
+        plain = ToLinear(disp8 + dither);
         if (cInfo.z < 0.5)
         {
             float4 ui = tex2.Load(int3(p, 0));
             disp8 = ui.rgb + disp8 * (1.0 - ui.a);
         }
-        col = ToLinear(disp8 + (Hash(p) - 0.5) / 255.0);
+        col = ToLinear(disp8 + dither);
     }
 
     float a = cov + shadowA * (1.0 - cov);
-    float3 outc = max(col, 0) * cov;
+    float3 outc = max(col, 0) * cov, outp = max(plain, 0) * cov;
     if (cInfo.w > 0.5)
+    {
         outc = ToSrgb(col) * cov; // the desktop compositor blends premultiplied sRGB values
-    return float4(outc, a) * cInfo.y;
+        outp = ToSrgb(plain) * cov;
+    }
+    GlassOut o;
+    o.c0 = float4(outc, a) * cInfo.y;
+    o.c1 = float4(outp, a) * cInfo.y;
+    return o;
+}
+
+float4 PS_Glass(float4 sp : SV_Position) : SV_Target
+{
+    return Glass(sp).c0;
+}
+
+GlassOut PS_Glass2(float4 sp : SV_Position)
+{
+    return Glass(sp);
 }
 )LGHLSL"

@@ -60,7 +60,7 @@ struct Renderer::Impl
 {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11VertexShader> vsFull, vsGlass;
-    ComPtr<ID3D11PixelShader> psDown, psUp, psBlit, psGlass;
+    ComPtr<ID3D11PixelShader> psDown, psUp, psBlit, psGlass, psGlass2; // psGlass2 also writes DrawParams::plainTarget
     ComPtr<ID3D11Buffer> cbFrame, cbPass;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11BlendState> bsPremul;
@@ -195,6 +195,8 @@ HRESULT Renderer::Initialize(ID3D11Device* device, const char* shaderSource)
     if (FAILED(hr = m.Compile(src, "PS_Up", "ps_5_0", psU))) return hr;
     if (FAILED(hr = m.Compile(src, "PS_Blit", "ps_5_0", psB))) return hr;
     if (FAILED(hr = m.Compile(src, "PS_Glass", "ps_5_0", psG))) return hr;
+    ComPtr<ID3DBlob> psG2;
+    if (FAILED(hr = m.Compile(src, "PS_Glass2", "ps_5_0", psG2))) return hr;
     auto* d = m.dev.Get();
     if (FAILED(hr = d->CreateVertexShader(vsF->GetBufferPointer(), vsF->GetBufferSize(), nullptr, &m.vsFull))) return m.Fail("CreateVertexShader", hr);
     if (FAILED(hr = d->CreateVertexShader(vsG->GetBufferPointer(), vsG->GetBufferSize(), nullptr, &m.vsGlass))) return m.Fail("CreateVertexShader", hr);
@@ -202,6 +204,7 @@ HRESULT Renderer::Initialize(ID3D11Device* device, const char* shaderSource)
     if (FAILED(hr = d->CreatePixelShader(psU->GetBufferPointer(), psU->GetBufferSize(), nullptr, &m.psUp))) return m.Fail("CreatePixelShader", hr);
     if (FAILED(hr = d->CreatePixelShader(psB->GetBufferPointer(), psB->GetBufferSize(), nullptr, &m.psBlit))) return m.Fail("CreatePixelShader", hr);
     if (FAILED(hr = d->CreatePixelShader(psG->GetBufferPointer(), psG->GetBufferSize(), nullptr, &m.psGlass))) return m.Fail("CreatePixelShader", hr);
+    if (FAILED(hr = d->CreatePixelShader(psG2->GetBufferPointer(), psG2->GetBufferSize(), nullptr, &m.psGlass2))) return m.Fail("CreatePixelShader", hr);
 
     D3D11_BUFFER_DESC bd{};
     bd.Usage = D3D11_USAGE_DEFAULT;
@@ -383,9 +386,14 @@ int Renderer::Draw(ID3D11DeviceContext* c, const DrawParams& p, const Shape* sha
     m.CommonState(c);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     c->VSSetShader(m.vsGlass.Get(), nullptr, 0);
-    c->PSSetShader(m.psGlass.Get(), nullptr, 0);
+    c->PSSetShader(p.plainTarget ? m.psGlass2.Get() : m.psGlass.Get(), nullptr, 0);
     c->OMSetBlendState(m.bsPremul.Get(), nullptr, 0xffffffff);
     Impl::Bind(c, p.target, p.width, p.height, backdrop, m.up[1].srv.Get(), p.overlay, m.down[1].srv.Get());
+    if (p.plainTarget)
+    {
+        ID3D11RenderTargetView* both[2] = {p.target, p.plainTarget};
+        c->OMSetRenderTargets(2, both, nullptr);
+    }
 
     int drawn = 0;
     const float margin = 50 * s; // smooth-union bulge + shadow reach

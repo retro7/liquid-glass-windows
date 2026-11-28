@@ -269,7 +269,7 @@ struct App
     int echoFrames = 0;
     int desktopFrames = 0, renderedFrames = 0;
 
-    RT scene, sceneAlt, comp, ui, uiSel, content;
+    RT scene, sceneAlt, comp, bare, ui, uiSel, content; // bare: the base glass without the UI layer
     lg::Renderer glass; // blur chain + glass, from the library
     ComPtr<ID3D11ShaderResourceView> wallSRV;
     int wallW = 0, wallH = 0;
@@ -1154,6 +1154,7 @@ static void CreateSizeResources()
     g.scene = MakeRT(g.vw, g.vh, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
     if (g.overlay) g.sceneAlt = MakeRT(g.vw, g.vh, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
     g.comp = MakeRT(g.vw, g.vh, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    g.bare = MakeRT(g.vw, g.vh, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
     g.ui = MakeRT(g.vw, g.vh, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM);
     g.uiBmp = TargetBitmap(g.ui.tex.Get());
     g.uiSel = MakeRT(g.vw, g.vh, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -1225,7 +1226,7 @@ static void DestroyDevice()
     if (g.d2d) g.d2d->SetTarget(nullptr);
     g.uiBmp.Reset(); g.uiSelBmp.Reset(); g.brush.Reset(); g.d2d.Reset();
     g.backRTV.Reset(); g.backRTVRaw.Reset(); g.backTex.Reset();
-    g.scene = RT{}; g.sceneAlt = RT{}; g.comp = RT{}; g.ui = RT{}; g.uiSel = RT{}; g.content = RT{};
+    g.scene = RT{}; g.sceneAlt = RT{}; g.comp = RT{}; g.bare = RT{}; g.ui = RT{}; g.uiSel = RT{}; g.content = RT{};
     g.glass.Shutdown();
     g.wallSRV.Reset(); g.probeTex.Reset();
     g.vsFull.Reset(); g.vsRect.Reset();
@@ -1489,8 +1490,8 @@ static void DrawUI()
 
     CHK(dc->EndDraw());
 
-    // Coverage mask of the tab icons and labels. A lens samples it through its own
-    // refraction and paints the accent colour wherever the mask is set. It only depends on
+    // Coverage mask of the tab icons and labels. The selection lens draws it on top of what
+    // it refracts (magnified a little, never bent) in the accent colour. It only depends on
     // the layout, so it is redrawn on resize, not with every UI change.
     if (!g.maskDirty)
     {
@@ -1843,16 +1844,21 @@ static void Render()
     const float tabA = clampv(g.lensAmt.x, 0.f, 1.3f), slA = clampv(g.sLensAmt.x, 0.f, 1.3f);
     const float tabOp = smooth(0.0f, 0.22f, tabA), slOp = smooth(0.0f, 0.25f, slA);
     float lensOpacity[2] = {};
+    ID3D11ShaderResourceView* lensBackdrop[2] = {};
+    bool tabLens = false;
     if (tabOp > 0.004f)
     {
         // The selection lens. Touched, the platter lifts off the bar as a clear pebble of
-        // glass (109 x 75) that stays glued to the pointer. Measured from the real thing:
-        //  - it magnifies its middle, and its rim pulls the surroundings inward, so the
-        //    bar's own edge shows up again inside the lens as a second, smaller outline;
-        //  - it is taller than the bar, and at either end it hangs over the bar's end by
-        //    about 10 pt before it starts to squash (narrower and taller, like a drop).
+        // glass (106 x 80) that stays glued to the pointer. Measured from the real thing:
+        //  - it is taller than the bar. Its rim pulls the surroundings inward, so under the
+        //    lens the bar looks narrower: its edge steps in by about 4 pt, and the strip
+        //    between that edge and the lens outline shows what lies outside the bar;
+        //  - the icon and label are not behind the lens but on it: a touch larger, in the
+        //    accent colour, and never bent (they come from the mask in uiSel);
+        //  - at either end it hangs over the bar's end by about 10 pt before it starts to
+        //    squash (narrower and taller, like a drop).
         float a = clampv(tabA, 0.f, 1.f);
-        float hx = lerpf(41.5f, 54.5f, a), hy = lerpf(29.f, 37.5f, a), cx = g.lensX.x;
+        float hx = lerpf(41.5f, 53.f, a), hy = lerpf(29.f, 40.f, a), cx = g.lensX.x;
         float st = clampv(fabsf(g.lensX.v) / 3200.f, 0.f, 0.22f);
         hx *= 1 + st;
         hy *= 1 - 0.5f * st;
@@ -1869,14 +1875,15 @@ static void Render()
         }
         Shape sh{};
         sh.cx = cx; sh.cy = g.rTab.cy(); sh.hx = hx; sh.hy = hy;
-        sh.radius = hy; sh.n = lerpf(2.0f, 2.25f, a); sh.k = 1; // ends a touch squarer than a circle
-        sh.frost = 0; sh.tint = 0; sh.lens = 0.20f * a; sh.press = 0.10f * a;
-        sh.refr = -0.25f * a;      // negative: the rim samples outward and pulls the outside in
-        // The rim that pulls the surroundings in is a thin band at the very edge, so the icon and
-        // label in the middle are only magnified, never bent, even while the lens moves or lifts.
-        sh.bezelAbs = 10;
+        // from a capsule (the platter) to a pebble: round sides, flatter on top and bottom
+        sh.radius = hy; sh.n = lerpf(2.0f, 2.5f, a); sh.k = 1;
+        sh.frost = 0; sh.tint = 0; sh.lens = 0.07f * a; sh.press = 0.10f * a;
+        sh.refr = -0.15f * a;      // negative: the rim samples outward and pulls the outside in
+        sh.bezelAbs = 26;          // a wide rim; it only bends the glass behind, not the label
         sh.pol = g.pol[ElTab].x; sh.rim = 0.10f; sh.dispAdd = 0.32f;
         lensOpacity[lenses.size()] = tabOp;
+        lensBackdrop[lenses.size()] = g.bare.srv.Get(); // the bar without its icons
+        tabLens = true;
         lenses.push_back(ToLg(sh));
     }
     if (slOp > 0.004f)
@@ -1890,6 +1897,7 @@ static void Render()
         sh.frost = 0; sh.tint = 0; sh.refr = -0.22f; sh.lens = 0.14f * slA; sh.press = 0.5f * slA;
         sh.bezelAbs = 6; sh.pol = 1; sh.rim = 0.45f; sh.dispAdd = 0.08f;
         lensOpacity[lenses.size()] = slOp;
+        lensBackdrop[lenses.size()] = g.comp.srv.Get(); // the card with its slider track
         lenses.push_back(ToLg(sh));
     }
     const bool lens = !lenses.empty();
@@ -1897,7 +1905,7 @@ static void Render()
 
     // Draws through the library; with premultiplied sRGB output (the transparent desktop
     // window) the covered rectangles are kept for partial presentation.
-    auto draw = [&](ID3D11RenderTargetView* target, bool premulSrgb, bool lensLayer)
+    auto draw = [&](ID3D11RenderTargetView* target, bool premulSrgb, bool lensLayer, ID3D11RenderTargetView* plainTarget = nullptr)
     {
         lg::DrawParams p;
         p.target = target;
@@ -1910,18 +1918,19 @@ static void Render()
         if (!lensLayer)
         {
             p.overlay = g.ui.srv.Get(); // HUD, buttons, labels
+            p.plainTarget = plainTarget;
             drawn = g.glass.Draw(c, p, base.data(), (int)base.size(), material, rects, 16);
         }
         else
         {
-            // each lens refracts the finished base layer (glass + icons), no blur; the icon
-            // mask seen through it takes the ink colour
+            // each lens refracts the finished base layer, no blur. The tab lens refracts the
+            // bar without its icons and draws them itself from the mask, so they stay straight
             p.layer = lg::Layer::Lens;
-            p.backdrop = g.comp.srv.Get();
             p.overlay = g.uiSel.srv.Get();
             for (size_t i = 0; i < lenses.size() && drawn < 16; i++)
             {
                 p.opacity = lensOpacity[i];
+                p.backdrop = lensBackdrop[i];
                 drawn += g.glass.Draw(c, p, &lenses[i], 1, material, rects + drawn, 16 - drawn);
             }
         }
@@ -1936,7 +1945,8 @@ static void Render()
     {
         // opaque output: glass is drawn over a copy of the scene
         c->CopyResource(lens ? g.comp.tex.Get() : g.backTex.Get(), g.scene.tex.Get());
-        draw(lens ? g.comp.rtv.Get() : g.backRTV.Get(), false, false);
+        if (tabLens) c->CopyResource(g.bare.tex.Get(), g.scene.tex.Get());
+        draw(lens ? g.comp.rtv.Get() : g.backRTV.Get(), false, false, tabLens ? g.bare.rtv.Get() : nullptr);
         if (lens)
         {
             // 4. lenses over the finished base layer
@@ -1950,7 +1960,8 @@ static void Render()
         if (lens)
         {
             c->CopyResource(g.comp.tex.Get(), g.scene.tex.Get());
-            draw(g.comp.rtv.Get(), false, false);
+            if (tabLens) c->CopyResource(g.bare.tex.Get(), g.scene.tex.Get());
+            draw(g.comp.rtv.Get(), false, false, tabLens ? g.bare.rtv.Get() : nullptr);
         }
         const float clear[4] = {0, 0, 0, 0};
         c->ClearRenderTargetView(g.backRTVRaw.Get(), clear);

@@ -39,8 +39,9 @@ struct Shape
     float frost = 0;                    // 0 = sharp backdrop, 0.5 = lightly blurred, 1 = fully frosted
     float tint = 1;                     // multiplies Material::tint
     float refraction = 1;               // multiplies Material::refraction; negative turns it into a
-                                        // lens whose rim pulls the surroundings in
-    float magnify = 0;                  // magnification of the middle, e.g. 0.15 = 15 %
+                                        // lens whose rim pulls the surroundings in (its very edge
+                                        // stays put, so outlines passing under it stay connected)
+    float magnify = 0;                  // magnification of what is seen through it, e.g. 0.07 = 7 %
     float press = 0;                    // 0..1, a faint glow under Material::pointer
     float bezel = 0;                    // width of the curved rim in pixels; 0 = Material::bezel
     float polarity = 1;                 // +1 dark glass (for light labels), -1 light glass (dark labels)
@@ -60,7 +61,7 @@ struct Material
     float specular = 1;                 // strength of all highlights
     float shadow = 0.3f;                // drop shadow opacity
     float accent[4] = {0, 0.19f, 1, 0}; // linear RGB tint colour and how much of it to use (0..1)
-    float ink[3] = {0, 0.194f, 1};      // linear RGB colour for the overlay mask seen through a lens
+    float ink[3] = {0, 0.194f, 1};      // linear RGB colour of the content mask drawn on a lens
     float lightDir[2] = {-0.543f, -0.840f}; // direction the key light comes from (screen space, normalised)
     float pointer[2] = {-1e5f, -1e5f};  // pointer position in pixels, for Shape::press
 };
@@ -68,7 +69,9 @@ struct Material
 enum class Layer
 {
     Base, // normal glass: frosting available; DrawParams::overlay is composited on top (icons, text)
-    Lens  // clear lens over glass: no frosting; DrawParams::overlay is a mask coloured with Material::ink
+    Lens  // clear lens over glass: no frosting. DrawParams::backdrop is what it refracts (its rim bends
+          // it, its middle magnifies it). DrawParams::overlay is a mask (alpha) of the content that lies
+          // on the lens: it is magnified by Shape::magnify but never bent, and coloured with Material::ink
 };
 
 struct DrawParams
@@ -83,6 +86,10 @@ struct DrawParams
                                                   // the finished base layer when drawing a Lens on top
     bool premultipliedSrgbOutput = false;     // true for a transparent DirectComposition swap chain written
                                               // through a non-sRGB view: outputs premultiplied sRGB values
+    ID3D11RenderTargetView* plainTarget = nullptr; // optional second target of the same size that receives
+                                              // the same glass WITHOUT the overlay, in the same pass. Use it
+                                              // as the backdrop of a Lens, so the lens refracts the glass
+                                              // but not the labels (those go in the lens's own overlay)
 };
 
 struct Rect

@@ -92,7 +92,9 @@ glass.Draw(context, p, &bar, 1, lg::Material{});
   documented in the header.
 - Pieces whose gap is smaller than `merge` are grouped and drawn as one liquid shape (up to 8 per group).
 - `DrawParams::overlay` composites your text and icons on the glass. `Layer::Lens` draws a clear lens over
-  glass you already drew, the way the tab bar's selection lifts off in iOS.
+  glass you already drew, the way the tab bar's selection lifts off in iOS: it bends what is behind it
+  (`backdrop`) and shows its own `overlay` mask undistorted on top. Give the base draw a `plainTarget` to
+  get the glass without its labels in the same pass, and use that as the lens's backdrop.
 - The renderer sets the pipeline state it needs and unbinds its resources when it returns; it does not
   restore your state.
 
@@ -180,7 +182,7 @@ App Store app.
 | Selected item | A darker 76 pt platter; icon and label in system blue |
 | Press | The whole bar swells (7 pt each side, 3 pt top and bottom); the platter becomes a clear lens of about 100 x 69 pt |
 | Drag | The lens follows the pointer; only the part of an icon under the lens turns blue |
-| Lens | A soft pebble, taller than the bar. The icon and label inside are magnified without bending; only a thin band at the rim pulls the surroundings in, with a rainbow fringe |
+| Lens | A soft pebble, taller than the bar. Its rim pulls the surroundings in, so under the lens the bar looks narrower: its edge steps inward right at the lens rim and runs straight across. The icon and label lie on the lens, a touch larger and never bent. Rainbow fringe on the rim only |
 | Pushed past an end | The lens hangs about 10 pt past the end of the bar, then squashes (about 92 x 78 pt) |
 | Release | The lens shrinks back to the platter in about 0.25 s, with no bounce |
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(liquidglass VERSION 1.1.0 LANGUAGES CXX)
+project(liquidglass VERSION 1.2.0 LANGUAGES CXX)
 
 # Liquid Glass for Windows - https://github.com/retro7/liquid-glass-windows - MIT License
 #

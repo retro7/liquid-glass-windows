@@ -211,6 +211,7 @@ LG_API int lg_renderer_draw(lg_renderer* r, void* context, const lg_draw_params*
     dp.overlay = static_cast<ID3D11ShaderResourceView*>(p->overlay_srv);
     dp.backdrop = static_cast<ID3D11ShaderResourceView*>(p->backdrop_srv);
     dp.premultipliedSrgbOutput = p->premultiplied_srgb_output != 0;
+    dp.plainTarget = static_cast<ID3D11RenderTargetView*>(p->plain_target_rtv);
     return r->r.Draw(static_cast<ID3D11DeviceContext*>(context), dp, AsCpp(shapes), count, AsCpp(material),
                      reinterpret_cast<lg::Rect*>(out_rects), max_rects);
 }
@@ -367,6 +368,8 @@ LG_API int lg_host_render(lg_host* h, const lg_shape* shapes, int32_t shape_coun
     if (FAILED(hr = h->glass.PrepareBackdrop(c, h->scene.srv.Get(), w, hh, frost, scale)))
         return SetError(hr, h->glass.LastError());
     c->CopyResource(h->back.Get(), h->scene.tex.Get());
+    const bool lens = lenses && lens_count > 0;
+    if (lens) c->CopyResource(h->comp.tex.Get(), h->scene.tex.Get());
 
     const lg::Material& mat = AsCpp(material);
     lg::DrawParams dp;
@@ -375,11 +378,13 @@ LG_API int lg_host_render(lg_host* h, const lg_shape* shapes, int32_t shape_coun
     dp.height = hh;
     dp.scale = scale;
     dp.overlay = h->overlay.Get();
+    // while a lens is up, the same pass also writes the glass without its labels: that is what the
+    // lens refracts, and the labels are drawn on the lens undistorted
+    dp.plainTarget = lens ? h->comp.rtv.Get() : nullptr;
     if (shapes && shape_count > 0) h->glass.Draw(c, dp, AsCpp(shapes), shape_count, mat);
-    if (lenses && lens_count > 0)
+    if (lens)
     {
-        // a lens refracts the finished glass underneath it
-        c->CopyResource(h->comp.tex.Get(), h->back.Get());
+        dp.plainTarget = nullptr;
         dp.layer = lg::Layer::Lens;
         dp.backdrop = h->comp.srv.Get();
         h->glass.Draw(c, dp, AsCpp(lenses), lens_count, mat);

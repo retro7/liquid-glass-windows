@@ -33,7 +33,7 @@
 extern "C" {
 #endif
 
-#define LG_VERSION 0x010100 /* 1.1.0 */
+#define LG_VERSION 0x010200 /* 1.2.0 */
 
 typedef struct lg_shape
 {
@@ -72,7 +72,8 @@ typedef struct lg_material
 enum
 {
     LG_LAYER_BASE = 0,            /* glass; the overlay is composited on top */
-    LG_LAYER_LENS = 1             /* clear lens; the overlay is a mask coloured with lg_material.ink */
+    LG_LAYER_LENS = 1             /* clear lens: refracts backdrop_srv; the overlay is a mask of the content on
+                                     the lens, magnified but never bent, coloured with lg_material.ink */
 };
 
 typedef struct lg_draw_params
@@ -85,6 +86,8 @@ typedef struct lg_draw_params
     void* overlay_srv;            /* optional ID3D11ShaderResourceView*, premultiplied BGRA */
     void* backdrop_srv;           /* optional override of the prepared backdrop */
     int32_t premultiplied_srgb_output;
+    void* plain_target_rtv;       /* optional second ID3D11RenderTargetView* that receives the glass without
+                                     the overlay; use it as the backdrop of a lens (since 1.2.0) */
 } lg_draw_params;
 
 typedef struct lg_rect
@@ -119,7 +122,8 @@ LG_API void lg_host_destroy(lg_host* host);
 LG_API int lg_host_set_backdrop_bgra(lg_host* host, const void* pixels, int32_t width, int32_t height, int32_t stride);
 
 /* Optional text and icons drawn on the glass: premultiplied BGRA (System.Drawing
- * Format32bppPArgb), in window pixels. Pass NULL to remove. Lenses colour it with ink. */
+ * Format32bppPArgb), in window pixels. Pass NULL to remove. Under a lens it is shown
+ * undistorted, slightly magnified, in the ink colour (lg_material.ink). */
 LG_API int lg_host_set_overlay_bgra(lg_host* host, const void* pixels, int32_t width, int32_t height, int32_t stride);
 
 /* Draws one frame and shows it. `shapes` are normal glass; `lenses` (optional) are clear
